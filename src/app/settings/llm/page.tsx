@@ -1,9 +1,10 @@
 import { auth } from "@/auth";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db/client";
-import { llmCredentials } from "@/lib/db/schema";
+import { llmCredentials, users } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { LlmClient } from "./LlmClient";
+import { CategorizationRulesClient } from "./CategorizationRulesClient";
 import { AppBar } from "@/components/AppBar";
 
 export default async function LlmPage() {
@@ -22,6 +23,10 @@ export default async function LlmPage() {
     })
     .from(llmCredentials)
     .where(eq(llmCredentials.userId, session.user.id));
+  const [userRow] = await db
+    .select({ rules: users.categorizationRules })
+    .from(users)
+    .where(eq(users.id, session.user.id));
 
   return (
     <>
@@ -31,6 +36,7 @@ export default async function LlmPage() {
       />
       <div className="space-y-6 p-4 pb-24 md:p-8 md:pb-8">
         <LlmClient initial={creds.map((c) => ({ ...c, createdAt: c.createdAt.toISOString() }))} />
+        <CategorizationRulesClient initial={userRow?.rules ?? ""} />
       </div>
     </>
   );

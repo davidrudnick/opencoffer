@@ -26,6 +26,11 @@ export const users = pgTable("users", {
   passwordHash: text("password_hash"),
   /** Primary household for this user. Set after signup (one per user by default). */
   householdId: uuid("household_id"),
+  /**
+   * Personal categorization conventions (free-form bullet list) injected into
+   * the AI categorizer prompt. Edited in Settings → Models.
+   */
+  categorizationRules: text("categorization_rules"),
   createdAt: timestamp("created_at", { mode: "date" }).notNull().defaultNow(),
 });
 

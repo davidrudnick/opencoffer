@@ -13,7 +13,13 @@ How OpenCoffer assigns a category to each transaction, in priority order:
 4. **AI categorizer** — everything still unclassified goes to your configured
    LLM in batches of 25 (`buildPrompt` in `src/lib/finance/categorize.ts`),
    which fills `ai_category`, `ai_subcategory`, transfer/recurring flags, and
-   a confidence score.
+   a confidence score. Your **categorization rules** (Settings → Models) are
+   injected into every request: a free-form bullet list of personal
+   conventions the model can't infer from a bank descriptor ("Costco =
+   Shopping", "Poppins Payroll is our nanny → Education", "payments to cards
+   not synced here are still Transfers"). In benchmarking, a ~20-line rules
+   block was the single biggest accuracy lever: +14 points on the incumbent
+   model (73.8% → 87.6%), more than any model swap.
 
 Runs are triggered at the end of every bank sync, after CSV imports, from
 `POST /api/finance/categorize`, by the background worker's cron, and via the

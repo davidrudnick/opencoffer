@@ -43,6 +43,13 @@
       "when": 1783897296930,
       "tag": "0005_talented_the_hood",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1786288621818,
+      "tag": "0006_categorization_rules",
+      "breakpoints": true
     }
   ]
 }
