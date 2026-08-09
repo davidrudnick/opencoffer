@@ -85,9 +85,55 @@ type Verdict = {
 export type CategorizeReport = {
   scanned: number;
   classified: number;
+  fromCache: number;
   failedBatches: number;
   flippedToTransfer: number;
 };
+
+/**
+ * Merchant descriptors whose category legitimately varies between rows with
+ * the same merchant string (money-market sweeps vs T-bill buys vs coupon
+ * interest, fund buys vs dividends). These always go to the model.
+ */
+const VOLATILE_MERCHANT = /money investor|treasury|vanguard|schwab|matured|realizedgainloss/i;
+
+type MerchantCacheEntry = {
+  category: string;
+  subcategory: string | null;
+  is_recurring: boolean;
+  recurrence_cadence: string | null;
+  is_transfer: boolean;
+};
+
+/**
+ * Most recent effective category (manual override wins over AI) per
+ * (normalized merchant, amount sign) for this user. Copying beats re-asking
+ * the model for a merchant we've already seen: it's free, instant, consistent,
+ * and it makes manual overrides sticky for future syncs. The amount sign is
+ * part of the key so refunds never inherit the purchase category.
+ */
+async function loadMerchantCache(userId: string): Promise<Map<string, MerchantCacheEntry>> {
+  const res = await db.execute(sql`
+    select distinct on (key, neg)
+      lower(coalesce(merchant_name, name)) as key,
+      (amount < 0) as neg,
+      coalesce(override_category, ai_category) as category,
+      ai_subcategory as subcategory,
+      is_recurring,
+      recurrence_cadence,
+      is_transfer
+    from transactions
+    where user_id = ${userId}
+      and coalesce(override_category, ai_category) is not null
+    order by key, neg, date desc
+  `);
+  const map = new Map<string, MerchantCacheEntry>();
+  for (const r of res.rows as Array<MerchantCacheEntry & { key: string; neg: boolean }>) {
+    if (VOLATILE_MERCHANT.test(r.key)) continue;
+    map.set(`${r.key}|${r.neg}`, r);
+  }
+  return map;
+}
 
 export type CategorizeStatus = {
   total: number;
@@ -130,7 +176,7 @@ export async function categorizeUncategorized(
       creds[0];
   if (!cred) {
     console.warn("[categorize] no LLM credential for user", userId);
-    return { scanned: 0, classified: 0, failedBatches: 0, flippedToTransfer: 0 };
+    return { scanned: 0, classified: 0, fromCache: 0, failedBatches: 0, flippedToTransfer: 0 };
   }
   console.log(`[categorize] using ${cred.label} (${cred.provider}/${cred.model})`);
 
@@ -173,15 +219,46 @@ export async function categorizeUncategorized(
   const report: CategorizeReport = {
     scanned: rows.length,
     classified: 0,
+    fromCache: 0,
     failedBatches: 0,
     flippedToTransfer: 0,
   };
   if (rows.length === 0) return report;
 
+  // First pass: known merchants get their category copied instead of an LLM call.
+  const cache = await loadMerchantCache(userId);
+  const needModel: Row[] = [];
+  const now0 = new Date();
+  for (const row of rows) {
+    const key = `${(row.merchantName ?? row.name).toLowerCase()}|${Number(row.amount) < 0}`;
+    const hit = VOLATILE_MERCHANT.test(key) ? undefined : cache.get(key);
+    if (!hit) {
+      needModel.push(row);
+      continue;
+    }
+    const newIsTransfer = row.isTransfer || hit.is_transfer;
+    if (!row.isTransfer && newIsTransfer) report.flippedToTransfer++;
+    await db
+      .update(transactions)
+      .set({
+        aiCategory: hit.category,
+        aiSubcategory: hit.subcategory,
+        aiConfidence: "0.95",
+        aiClassifiedAt: now0,
+        isTransfer: newIsTransfer,
+        isRecurring: hit.is_recurring,
+        recurrenceCadence: hit.recurrence_cadence,
+      })
+      .where(eq(transactions.id, row.id));
+    report.fromCache++;
+    report.classified++;
+  }
+  if (needModel.length === 0) return report;
+
   const model = await getModel(cred);
 
-  for (let i = 0; i < rows.length; i += BATCH_SIZE) {
-    const batch = rows.slice(i, i + BATCH_SIZE);
+  for (let i = 0; i < needModel.length; i += BATCH_SIZE) {
+    const batch = needModel.slice(i, i + BATCH_SIZE);
     const prompt = buildPrompt(batch);
     let raw = "";
     try {
@@ -322,6 +399,7 @@ export async function recategorizeAll(
   const total: CategorizeReport = {
     scanned: 0,
     classified: 0,
+    fromCache: 0,
     failedBatches: 0,
     flippedToTransfer: 0,
   };
@@ -335,6 +413,7 @@ export async function recategorizeAll(
 
     total.scanned += pass.scanned;
     total.classified += pass.classified;
+    total.fromCache += pass.fromCache;
     total.failedBatches += pass.failedBatches;
     total.flippedToTransfer += pass.flippedToTransfer;
     await opts.onProgress?.({ ...total });
