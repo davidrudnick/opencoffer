@@ -27,6 +27,7 @@ docker-compose.override.yml
 *.dump
 /import/
 /backups/
+/eval-data/
 
 # Local data
 /data/
