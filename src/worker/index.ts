@@ -1,7 +1,8 @@
 /* OpenCoffer background worker.
  *
  * Runs two cron jobs:
- *  - Frequent reconciliation: re-sync every active SimpleFIN connection.
+ *  - Frequent reconciliation: re-sync every non-disconnected SimpleFIN
+ *    connection (including ones in `error` status, so they self-heal).
  *  - Hourly retention check: hard-delete connections where status='disconnected'
  *    and purge_after <= now() (matches OpenAI's 30-day-after-disconnect rule).
  */
@@ -9,7 +10,7 @@ import cron from "node-cron";
 import { lte, and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { connections, auditLog, alertRules } from "@/lib/db/schema";
-import { syncConnection } from "@/lib/simplefin/sync";
+import { syncConnection, isSyncable } from "@/lib/simplefin/sync";
 import { categorizeUncategorized } from "@/lib/finance/categorize";
 import { snapshotAllUsers, snapshotNetWorthForUser } from "@/lib/finance/netWorthSnapshot";
 import { evaluateAlerts } from "@/lib/finance/alerts";
@@ -20,7 +21,8 @@ import { emitDigests } from "@/lib/notifications/digest";
 import { cleanPendingTransactions } from "@/lib/finance/pendingHygiene";
 
 async function runFrequentSync() {
-  const items = await db.select().from(connections).where(eq(connections.status, "active"));
+  // Includes connections in `error` status so a transient failure self-heals.
+  const items = await db.select().from(connections).where(isSyncable());
   console.log(`[worker] sync: ${items.length} connection(s)`);
   const seenUsers = new Set<string>();
   for (const it of items) {

@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import {
   connections,
@@ -209,8 +209,16 @@ export async function syncConnection(
 
   // SimpleFIN's `errors` array mixes hard failures (auth, institution down)
   // with soft warnings (date-range capped, account temporarily unavailable).
-  // Match known soft patterns; anything else is a hard error.
-  const SOFT_PATTERNS = [/capped/i, /temporarily unavailable/i, /verify/i, /no data/i];
+  // Match known soft patterns; anything else is a hard error. Partial
+  // failures like "Failed to get all holdings" are soft too: accounts and
+  // transactions still came through, and holdings retry on the next sync.
+  const SOFT_PATTERNS = [
+    /capped/i,
+    /temporarily unavailable/i,
+    /verify/i,
+    /no data/i,
+    /holdings/i,
+  ];
   const hardErrors = data.errors.filter((e) => !SOFT_PATTERNS.some((re) => re.test(e)));
   const isHardError = hardErrors.length > 0;
 
@@ -348,11 +356,20 @@ export async function detectTransferPairs(userId: string) {
   return toFlag.size;
 }
 
+/**
+ * Every sync path retries connections in `error` status too, so a transient
+ * failure heals itself on the next tick instead of stranding the connection
+ * until someone notices. Only `disconnected` connections are skipped.
+ */
+export function isSyncable() {
+  return ne(connections.status, "disconnected");
+}
+
 export async function syncAllForUser(userId: string) {
   const items = await db
     .select()
     .from(connections)
-    .where(and(eq(connections.userId, userId), eq(connections.status, "active")));
+    .where(and(eq(connections.userId, userId), isSyncable()));
   for (const it of items) await syncConnection(it.id);
   return { synced: items.length };
 }

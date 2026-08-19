@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { auth } from "@/auth";
 import { db } from "@/lib/db/client";
 import { connections } from "@/lib/db/schema";
-import { syncConnection, syncAllForUser } from "@/lib/simplefin/sync";
+import { syncConnection, syncAllForUser, isSyncable } from "@/lib/simplefin/sync";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -57,12 +57,7 @@ export async function POST(req: Request) {
         const active = await db
           .select()
           .from(connections)
-          .where(
-            and(
-              eq(connections.userId, session.user.id),
-              eq(connections.status, "active"),
-            ),
-          );
+          .where(and(eq(connections.userId, session.user.id), isSyncable()));
         for (const conn of active) {
           if (!conn.lastSyncedAt || conn.lastSyncedAt < cutoff) {
             await syncConnection(conn.id, { runAnalysis: false });

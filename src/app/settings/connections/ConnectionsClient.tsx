@@ -423,12 +423,16 @@ export function ConnectionsClient({ items, llms }: { items: Item[]; llms: Llm[] 
               </Td>
               <Td align="right">
                 <div className="flex items-center justify-end gap-2">
-                  {it.status === "active" && (
+                  {it.status !== "disconnected" && (
                     <button
                       onClick={() => sync(it.id)}
                       disabled={syncingId === it.id}
                       className="btn btn-text"
-                      title="Pull latest transactions, balances, holdings"
+                      title={
+                        it.status === "error"
+                          ? "Retry sync now"
+                          : "Pull latest transactions, balances, holdings"
+                      }
                     >
                       <RefreshCw
                         size={16}
