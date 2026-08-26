@@ -11,9 +11,32 @@ import { familyMembers, financialAccounts, transactions } from "@/lib/db/schema"
  * these filters so the member's money never counts as the user's.
  */
 
+/**
+ * Archived accounts: the feed behind them is gone (their connection was
+ * removed), so their balance is frozen at whatever it was on the last sync.
+ * The row and every transaction under it are kept forever for history, but a
+ * frozen balance must never keep counting toward a total — so every balance
+ * aggregate filters on this.
+ *
+ * Transaction-level queries deliberately do NOT filter it: past spending in a
+ * closed account is still real history.
+ */
+export function notArchivedWhere(): SQL {
+  return isNull(financialAccounts.archivedAt)!;
+}
+
+/** Every live account in the household, held-for ones included. */
+export function activeAccountsWhere(userIds: string[]): SQL {
+  return and(inArray(financialAccounts.userId, userIds), notArchivedWhere())!;
+}
+
 /** Accounts holding the household's own money. */
 export function ownAccountsWhere(userIds: string[]): SQL {
-  return and(inArray(financialAccounts.userId, userIds), isNull(financialAccounts.heldForId))!;
+  return and(
+    inArray(financialAccounts.userId, userIds),
+    isNull(financialAccounts.heldForId),
+    notArchivedWhere(),
+  )!;
 }
 
 /** True when `accountIdCol` does NOT point at a held-for account. Works for any

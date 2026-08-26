@@ -1,15 +1,18 @@
 /* OpenCoffer background worker.
  *
- * Runs two cron jobs:
- *  - Frequent reconciliation: re-sync every non-disconnected SimpleFIN
- *    connection (including ones in `error` status, so they self-heal).
- *  - Hourly retention check: hard-delete connections where status='disconnected'
- *    and purge_after <= now() (matches OpenAI's 30-day-after-disconnect rule).
+ * Frequent reconciliation: re-sync every non-disconnected SimpleFIN
+ * connection (including ones in `error` status, so they self-heal), plus
+ * periodic asset refresh, snapshots and digests.
+ *
+ * There is no retention/purge job. Captured transactions are kept forever:
+ * SimpleFIN only serves a 90-day window, so anything we drop is unrecoverable.
+ * Removing a connection archives its accounts instead (see
+ * app/api/simplefin/disconnect/[id]/route.ts).
  */
 import cron from "node-cron";
-import { lte, and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { connections, auditLog, alertRules } from "@/lib/db/schema";
+import { connections, alertRules } from "@/lib/db/schema";
 import { syncConnection, isSyncable } from "@/lib/simplefin/sync";
 import { categorizeUncategorized } from "@/lib/finance/categorize";
 import { snapshotAllUsers, snapshotNetWorthForUser } from "@/lib/finance/netWorthSnapshot";
@@ -95,24 +98,6 @@ async function runFrequentSync() {
   }
 }
 
-async function runRetentionPurge() {
-  const due = await db
-    .select()
-    .from(connections)
-    .where(and(eq(connections.status, "disconnected"), lte(connections.purgeAfter, new Date())));
-  if (due.length === 0) return;
-  console.log(`[worker] purge: ${due.length} connection(s)`);
-  for (const it of due) {
-    await db.delete(connections).where(eq(connections.id, it.id));
-    await db.insert(auditLog).values({
-      userId: it.userId,
-      kind: "simplefin.purge",
-      actor: "worker",
-      target: it.id,
-    });
-  }
-}
-
 async function runAssetRefresh() {
   try {
     const result = await refreshAllRealAssets();
@@ -161,7 +146,6 @@ const syncCron = process.env.OPENCOFFER_SYNC_CRON || process.env.OPENFINANCE_SYN
 const assetRefreshCron = process.env.OPENCOFFER_ASSET_REFRESH_CRON || "0 3 * * 0";
 const digestCron = process.env.OPENCOFFER_DIGEST_CRON || "0 8 * * 1";
 cron.schedule(syncCron, runFrequentSync); // every 30 min by default
-cron.schedule("0 * * * *", runRetentionPurge); // top of every hour
 cron.schedule(assetRefreshCron, runAssetRefresh); // weekly by default
 cron.schedule("15 0 * * *", runDailySnapshots); // daily snapshot for all users
 cron.schedule(digestCron, runDigests); // weekly digest by default (Mon 08:00)

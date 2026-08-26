@@ -74,6 +74,33 @@ export async function syncConnection(
     const { type, subtype } = classifyAccount(a);
     const accountGroup = classifyAccountGroup(a, type);
 
+    // Re-adopt captured history. If this external account was already synced
+    // under a connection that has since been removed, its row is sitting
+    // archived with connection_id NULL and all its transactions still attached.
+    // Claim it for this connection instead of starting a fresh row, so a
+    // disconnect/reconnect cycle never forks the account's history.
+    //
+    // Guards: only one orphan is claimed (NULLs are distinct in the
+    // (connection_id, external_account_id) unique index, so there can be
+    // several), and never when this connection already has that account —
+    // either case would collide on that index.
+    await db.execute(sql`
+      update ${financialAccounts} set connection_id = ${conn.id}, archived_at = null
+      where ${financialAccounts.id} = (
+        select f.id from ${financialAccounts} f
+        where f.user_id = ${conn.userId}
+          and f.external_account_id = ${a.id}
+          and f.source = 'simplefin'
+          and f.connection_id is null
+        order by f.updated_at desc
+        limit 1
+      )
+      and not exists (
+        select 1 from ${financialAccounts} f2
+        where f2.connection_id = ${conn.id} and f2.external_account_id = ${a.id}
+      )
+    `);
+
     const [acct] = await db
       .insert(financialAccounts)
       .values({
@@ -102,6 +129,8 @@ export async function syncConnection(
           currentBalance: n(a.balance),
           availableBalance: n(a["available-balance"] ?? a.balance),
           isoCurrencyCode: a.currency?.trim() || "USD",
+          // An account we are actively syncing is by definition not archived.
+          archivedAt: null,
           updatedAt: new Date(),
         },
       })

@@ -50,6 +50,13 @@
       "when": 1786288621818,
       "tag": "0006_categorization_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1787718022858,
+      "tag": "0007_keep_transactions_forever",
+      "breakpoints": true
     }
   ]
 }

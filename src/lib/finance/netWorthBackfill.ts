@@ -1,5 +1,6 @@
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
+import { notArchivedWhere } from "@/lib/finance/accountScope";
 import {
   familyMembers,
   familyMemberSnapshots,
@@ -35,7 +36,7 @@ export async function backfillNetWorth(userId: string, days = 180) {
   const accts = await db
     .select()
     .from(financialAccounts)
-    .where(eq(financialAccounts.userId, userId));
+    .where(and(eq(financialAccounts.userId, userId), notArchivedWhere()));
   const assetsRows = await db
     .select()
     .from(realAssets)

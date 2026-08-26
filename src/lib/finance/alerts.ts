@@ -1,5 +1,6 @@
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
+import { notArchivedWhere } from "@/lib/finance/accountScope";
 import {
   alertRules,
   alerts as alertsTable,
@@ -160,7 +161,10 @@ async function evaluateCardDormant(userId: string, rule: typeof alertRules.$infe
   const days = Number(rule.threshold ?? 90);
   const cutoff = new Date(Date.now() - days * 86400_000);
   const accts = (
-    await db.select().from(financialAccounts).where(eq(financialAccounts.userId, userId))
+    await db
+      .select()
+      .from(financialAccounts)
+      .where(and(eq(financialAccounts.userId, userId), notArchivedWhere()))
   ).filter(
     (a) =>
       (a.userAccountGroup ?? a.accountGroup) === "credit" &&
@@ -254,7 +258,7 @@ async function evaluateLowBalance(userId: string, rule: typeof alertRules.$infer
   const [acct] = await db
     .select()
     .from(financialAccounts)
-    .where(eq(financialAccounts.id, rule.accountId))
+    .where(and(eq(financialAccounts.id, rule.accountId), notArchivedWhere()))
     .limit(1);
   if (!acct) return;
   const bal = Number(acct.currentBalance ?? 0);

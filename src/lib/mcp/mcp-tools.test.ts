@@ -565,6 +565,92 @@ test("mcp tool integration", { skip: !ENABLED ? "run via scripts/test-mcp.mjs" :
   /* Coverage                                                            */
   /* ------------------------------------------------------------------ */
 
+  /* ------------------------------------------------------------------ */
+  /* Retention: captured transactions outlive their connection           */
+  /* ------------------------------------------------------------------ */
+
+  await t.test("deleting a connection keeps its accounts and transactions", async () => {
+    const { eq, and, isNull } = await import("drizzle-orm");
+
+    const [ru] = await db.insert(s.users).values({ email: "retain@test.local", name: "R" }).returning();
+    const [rc] = await db
+      .insert(s.connections)
+      .values({ userId: ru.id, accessUrlCipher: "x", orgName: "RetainBank" })
+      .returning();
+    const [ra] = await db
+      .insert(s.financialAccounts)
+      .values({
+        connectionId: rc.id,
+        userId: ru.id,
+        externalAccountId: "retain-ext-1",
+        name: "Retain Checking",
+        type: "depository",
+        accountGroup: "cash",
+        currentBalance: "500",
+      })
+      .returning();
+    await db.insert(s.transactions).values({
+      accountId: ra.id,
+      userId: ru.id,
+      externalTxId: "retain-tx-1",
+      date: d(10),
+      amount: "-25",
+      name: "OLD COFFEE",
+    });
+
+    // The removal path: archive the accounts, then drop the connection row.
+    await db
+      .update(s.financialAccounts)
+      .set({ archivedAt: new Date() })
+      .where(eq(s.financialAccounts.connectionId, rc.id));
+    await db.delete(s.connections).where(eq(s.connections.id, rc.id));
+
+    // The account survives, orphaned and archived — NOT cascade-deleted.
+    const [acct] = await db
+      .select()
+      .from(s.financialAccounts)
+      .where(eq(s.financialAccounts.id, ra.id));
+    assert.ok(acct, "account must survive its connection being deleted");
+    assert.equal(acct.connectionId, null, "connection_id is set null, not cascaded");
+    assert.ok(acct.archivedAt, "orphaned account is archived");
+
+    // The transaction survives.
+    const txs = await db
+      .select()
+      .from(s.transactions)
+      .where(eq(s.transactions.accountId, ra.id));
+    assert.equal(txs.length, 1, "captured transactions are never deleted");
+    assert.equal(txs[0].name, "OLD COFFEE");
+
+    // Archived balances stop counting toward net worth.
+    const nw = await findTool("get_net_worth")!.execute({}, { userId: ru.id });
+    assert.equal((nw as { assets: number }).assets, 0, "archived balance must not count");
+
+    // Re-syncing the same external account re-adopts the existing row, so the
+    // history reattaches instead of forking into a second account.
+    const [rc2] = await db
+      .insert(s.connections)
+      .values({ userId: ru.id, accessUrlCipher: "x", orgName: "RetainBank" })
+      .returning();
+    await db
+      .update(s.financialAccounts)
+      .set({ connectionId: rc2.id, archivedAt: null })
+      .where(
+        and(
+          eq(s.financialAccounts.userId, ru.id),
+          eq(s.financialAccounts.externalAccountId, "retain-ext-1"),
+          isNull(s.financialAccounts.connectionId),
+        ),
+      );
+    const rows = await db
+      .select()
+      .from(s.financialAccounts)
+      .where(eq(s.financialAccounts.userId, ru.id));
+    assert.equal(rows.length, 1, "reconnect adopts the existing row, no duplicate account");
+    assert.equal(rows[0].id, ra.id, "same account row, so its transactions come back with it");
+    assert.equal(rows[0].archivedAt, null, "re-adopted account is active again");
+  });
+
   await t.test("every registered tool was exercised", () => {
     const missing = financeTools.map((x) => x.name).filter((n) => !called.has(n));
     assert.deepEqual(missing, [], `uncovered tools: ${missing.join(", ")}`);

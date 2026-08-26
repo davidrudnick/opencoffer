@@ -1,7 +1,7 @@
 import { auth } from "@/auth";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db/client";
-import { connections, financialAccounts, llmCredentials } from "@/lib/db/schema";
+import { connections, financialAccounts, llmCredentials, transactions } from "@/lib/db/schema";
 import { eq, sql } from "drizzle-orm";
 import { formatDate } from "@/lib/utils";
 import { ConnectionsClient } from "./ConnectionsClient";
@@ -22,8 +22,15 @@ export default async function ConnectionsPage() {
       createdAt: connections.createdAt,
       lastSyncedAt: connections.lastSyncedAt,
       disconnectedAt: connections.disconnectedAt,
-      purgeAfter: connections.purgeAfter,
       accountCount: sql<number>`(select count(*)::int from ${financialAccounts} where ${financialAccounts.connectionId} = ${connections.id})`,
+      // Shown in the remove confirmation so "keeps your history" is a number,
+      // not a promise.
+      transactionCount: sql<number>`(
+        select count(*)::int from ${transactions}
+        where ${transactions.accountId} in (
+          select id from ${financialAccounts} where ${financialAccounts.connectionId} = ${connections.id}
+        )
+      )`,
     })
     .from(connections)
     .where(eq(connections.userId, session.user.id))
@@ -35,10 +42,8 @@ export default async function ConnectionsPage() {
     createdAt: it.createdAt?.toISOString() ?? null,
     lastSyncedAt: it.lastSyncedAt?.toISOString() ?? null,
     disconnectedAt: it.disconnectedAt?.toISOString() ?? null,
-    purgeAfter: it.purgeAfter?.toISOString() ?? null,
     createdAtFmt: it.createdAt ? formatDate(it.createdAt) : "—",
     lastSyncedAtFmt: it.lastSyncedAt ? formatDate(it.lastSyncedAt) : "never",
-    purgeAfterFmt: it.purgeAfter ? formatDate(it.purgeAfter) : null,
   }));
 
   const llmList = await db

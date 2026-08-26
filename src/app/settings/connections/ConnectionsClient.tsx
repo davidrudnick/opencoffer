@@ -17,7 +17,7 @@ type Item = {
   accountCount: number;
   createdAtFmt: string;
   lastSyncedAtFmt: string;
-  purgeAfterFmt: string | null;
+  transactionCount: number;
   disconnectedAt: string | null;
 };
 
@@ -105,17 +105,18 @@ export function ConnectionsClient({ items, llms }: { items: Item[]; llms: Llm[] 
     }
   };
 
-  const disconnect = async (id: string, hard = false) => {
+  const disconnect = async (it: Item, hard = false) => {
+    const kept = `${it.accountCount} account${it.accountCount === 1 ? "" : "s"} and ${it.transactionCount.toLocaleString()} transaction${it.transactionCount === 1 ? "" : "s"}`;
     const body = hard
-      ? "Hard-delete all data from this connection? This cannot be undone."
-      : "Disconnect this connection? Data will be purged automatically in 30 days.";
+      ? `Remove this connection and delete its stored credentials? Syncing stops for good.\n\nYour ${kept} are KEPT as archived history — searchable as before, but no longer counted in balances or net worth. Reconnecting the same institution later picks the history back up.`
+      : `Stop syncing this connection? Your ${kept} are kept and nothing is deleted. You can re-sync at any time.`;
     const ok = await confirm({
-      title: hard ? "Hard-delete connection?" : "Disconnect connection?",
+      title: hard ? "Remove connection?" : "Pause syncing?",
       body,
-      confirmLabel: hard ? "Hard-delete" : "Disconnect",
+      confirmLabel: hard ? "Remove connection" : "Stop syncing",
     });
     if (!ok) return;
-    await fetch(`/api/simplefin/disconnect/${id}`, { method: hard ? "DELETE" : "POST" });
+    await fetch(`/api/simplefin/disconnect/${it.id}`, { method: hard ? "DELETE" : "POST" });
     router.refresh();
   };
 
@@ -406,9 +407,9 @@ export function ConnectionsClient({ items, llms }: { items: Item[]; llms: Llm[] 
                 >
                   {it.status}
                 </span>
-                {it.purgeAfterFmt && (
+                {it.status === "disconnected" && (
                   <div className="body-s mt-1 text-on-surface-variant">
-                    purges {it.purgeAfterFmt}
+                    history kept
                   </div>
                 )}
               </Td>
@@ -442,15 +443,29 @@ export function ConnectionsClient({ items, llms }: { items: Item[]; llms: Llm[] 
                       {syncingId === it.id ? "Syncing…" : "Sync now"}
                     </button>
                   )}
-                  {it.status !== "disconnected" ? (
-                    <button onClick={() => disconnect(it.id)} className="btn btn-text-error">
-                      Disconnect
-                    </button>
-                  ) : (
-                    <button onClick={() => disconnect(it.id, true)} className="btn btn-text-error">
-                      Delete now
-                    </button>
-                  )}
+                  {/* Never swap a destructive control into the slot the safe
+                      one just occupied — that is how a "disconnect" click
+                      became a data-loss click. "Stop syncing" keeps its place
+                      and greys out; "Remove" has its own fixed position. */}
+                  <button
+                    onClick={() => disconnect(it)}
+                    disabled={it.status === "disconnected"}
+                    className="btn btn-text"
+                    title={
+                      it.status === "disconnected"
+                        ? "Already paused — this connection is not syncing"
+                        : "Stop syncing. Nothing is deleted."
+                    }
+                  >
+                    {it.status === "disconnected" ? "Not syncing" : "Stop syncing"}
+                  </button>
+                  <button
+                    onClick={() => disconnect(it, true)}
+                    className="btn btn-text-error"
+                    title="Remove the connection and its stored credentials. Transactions are kept."
+                  >
+                    Remove
+                  </button>
                 </div>
               </Td>
             </Tr>

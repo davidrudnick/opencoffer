@@ -1,5 +1,6 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
+import { notArchivedWhere } from "@/lib/finance/accountScope";
 import {
   familyMembers,
   familyMemberSnapshots,
@@ -22,7 +23,7 @@ export async function snapshotNetWorthForUser(userId: string) {
   const rows = await db
     .select()
     .from(financialAccounts)
-    .where(eq(financialAccounts.userId, userId));
+    .where(and(eq(financialAccounts.userId, userId), notArchivedWhere()));
   const realAssetRows = await listRealAssetsForUser(userId);
   const members = await db
     .select()

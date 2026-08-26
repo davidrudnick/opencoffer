@@ -22,6 +22,7 @@ import {
   heldForMemberWhere,
   listFamilyMembers,
   notHeldForWhere,
+  activeAccountsWhere,
   ownAccountsWhere,
   ownTransactionsWhere,
 } from "@/lib/finance/accountScope";
@@ -160,7 +161,7 @@ export type FinanceTool<TSchema extends z.ZodTypeAny = z.ZodTypeAny> = {
 const getAccounts: FinanceTool = {
   name: "get_accounts",
   description:
-    "List the user's financial accounts with balances, including SimpleFIN-synced and manual accounts. Each account has `source`, `type` (depository/credit/investment/loan) and `group` (cash/credit/retirement/brokerage/hsa/loan/other). Use `group` for analysis — e.g. 'cash' = spendable checking+savings, 'retirement' = 401k/IRA/HSA-like, 'brokerage' = taxable investments. Accounts with `heldFor` set hold money for that family member (e.g. a child's 529) and are excluded from the user's own net worth and analysis.",
+    "List the user's financial accounts with balances, including SimpleFIN-synced and manual accounts. Each account has `source`, `type` (depository/credit/investment/loan) and `group` (cash/credit/retirement/brokerage/hsa/loan/other). Use `group` for analysis — e.g. 'cash' = spendable checking+savings, 'retirement' = 401k/IRA/HSA-like, 'brokerage' = taxable investments. Accounts with `heldFor` set hold money for that family member (e.g. a child's 529) and are excluded from the user's own net worth and analysis. Accounts with `archived: true` have no live feed (their connection was removed): their transaction history is intact and searchable, but `currentBalance` is frozen at the last sync and is EXCLUDED from net worth and every balance total — never add an archived account into a total.",
   schema: z.object({}).strict(),
   execute: async (_args, { userId }) => {
     const ids = await householdUserIds(userId);
@@ -171,6 +172,7 @@ const getAccounts: FinanceTool = {
       .where(inArray(financialAccounts.userId, ids));
     return rows.map(({ a, heldForName }) => ({
       heldFor: heldForName,
+      archived: a.archivedAt != null,
       id: a.id,
       name: a.name,
       officialName: a.officialName,
@@ -515,7 +517,7 @@ const getNetWorth: FinanceTool = {
       db
         .select()
         .from(financialAccounts)
-        .where(inArray(financialAccounts.userId, ids)),
+        .where(activeAccountsWhere(ids)),
       listRealAssetsForUser(userId),
     ]);
     // Classify by effective group (user override > system) so accounts the
@@ -793,7 +795,7 @@ const getPortfolioSummary: FinanceTool = {
       .from(financialAccounts)
       .where(
         member
-          ? and(inArray(financialAccounts.userId, ids), eq(financialAccounts.heldForId, member.id))
+          ? and(activeAccountsWhere(ids), eq(financialAccounts.heldForId, member.id))
           : and(ownAccountsWhere(ids), eq(financialAccounts.type, "investment")),
       );
 
@@ -1879,10 +1881,7 @@ const getFamilyMembers: FinanceTool = {
       .select()
       .from(financialAccounts)
       .where(
-        and(
-          inArray(financialAccounts.userId, ids),
-          sql`${financialAccounts.heldForId} is not null`,
-        ),
+        and(activeAccountsWhere(ids), sql`${financialAccounts.heldForId} is not null`),
       );
     return members.map((m) => {
       const own = accounts.filter((a) => a.heldForId === m.id);

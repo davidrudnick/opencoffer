@@ -141,6 +141,9 @@ export const connections = pgTable(
     /** Earliest transaction date we should re-pull on next sync (SimpleFIN start-date). */
     earliestSyncedDate: timestamp("earliest_synced_date", { mode: "date" }),
     disconnectedAt: timestamp("disconnected_at", { mode: "date" }),
+    /** LEGACY. Data retention is now unconditional: captured transactions are
+     *  never deleted, so nothing writes or acts on this. Kept so historical
+     *  rows stay readable. */
     purgeAfter: timestamp("purge_after", { mode: "date" }),
   },
   (t) => [index("connections_user_idx").on(t.userId)],
@@ -168,8 +171,12 @@ export const financialAccounts = pgTable(
   "financial_accounts",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    /** Null once the connection is removed (or for manual accounts). Deleting a
+     *  connection must NEVER take captured history with it, so this is
+     *  ON DELETE SET NULL — the account and its transactions survive as
+     *  archived history. See `archivedAt`. */
     connectionId: uuid("connection_id")
-      .references(() => connections.id, { onDelete: "cascade" }),
+      .references(() => connections.id, { onDelete: "set null" }),
     source: text("source").notNull().default("simplefin"),
     userId: text("user_id")
       .notNull()
@@ -198,11 +205,17 @@ export const financialAccounts = pgTable(
     currentBalance: numeric("current_balance", { precision: 19, scale: 4 }),
     availableBalance: numeric("available_balance", { precision: 19, scale: 4 }),
     isoCurrencyCode: text("iso_currency_code").default("USD"),
+    /** Set when the account's feed is gone (its connection was removed). The row
+     *  and all its transactions are kept forever, but a frozen balance must not
+     *  keep counting toward net worth, so every balance aggregate excludes
+     *  archived accounts. Re-syncing the same external account clears this. */
+    archivedAt: timestamp("archived_at", { mode: "date" }),
     createdAt: timestamp("created_at", { mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { mode: "date" }).notNull().defaultNow(),
   },
   (t) => [
     uniqueIndex("financial_accounts_ext_id_idx").on(t.connectionId, t.externalAccountId),
+    index("financial_accounts_adopt_idx").on(t.userId, t.externalAccountId),
     index("financial_accounts_user_idx").on(t.userId),
   ],
 );
@@ -283,9 +296,10 @@ export const securities = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     /** Provider-supplied security id (SimpleFIN doesn't reuse across orgs; key on (connection, id)). */
+    /** Nullable + SET NULL for the same reason as financialAccounts.connectionId:
+     *  removing a connection must not cascade into captured holdings. */
     connectionId: uuid("connection_id")
-      .notNull()
-      .references(() => connections.id, { onDelete: "cascade" }),
+      .references(() => connections.id, { onDelete: "set null" }),
     externalSecurityId: text("external_security_id").notNull(),
     tickerSymbol: text("ticker_symbol"),
     name: text("name"),
