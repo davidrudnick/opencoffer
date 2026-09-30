@@ -148,7 +148,7 @@ export default async function FamilyPage() {
           <section key={s.id} className={`card-elevated mfade mfade-${Math.min(i + 1, 4)} space-y-5`}>
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div>
-                <div className="overline">Held for</div>
+                <div className="eyebrow">Held for</div>
                 <h2 className="coffer-serif mt-1 text-3xl">{s.name}</h2>
               </div>
               <div className="flex flex-wrap gap-6">
@@ -178,7 +178,7 @@ export default async function FamilyPage() {
 
             <div className="grid grid-cols-12 gap-4">
               <div className="col-span-12 lg:col-span-5">
-                <div className="overline mb-2">Accounts</div>
+                <div className="eyebrow mb-2">Accounts</div>
                 <ul className="divide-y divide-outline-variant rounded-2xl border border-outline-variant">
                   {s.accounts.map((a) => (
                     <li key={a.id} className="flex items-center justify-between gap-3 px-4 py-3">
@@ -200,7 +200,7 @@ export default async function FamilyPage() {
 
                 {s.positions.length > 0 && (
                   <>
-                    <div className="overline mb-2 mt-5">Positions</div>
+                    <div className="eyebrow mb-2 mt-5">Positions</div>
                     <div className="overflow-x-auto rounded-2xl border border-outline-variant">
                       <table className="w-full text-sm">
                         <thead>
@@ -243,7 +243,7 @@ export default async function FamilyPage() {
               </div>
 
               <div className="col-span-12 lg:col-span-7">
-                <div className="overline mb-2">Value over time — 12 mo</div>
+                <div className="eyebrow mb-2">Value over time — 12 mo</div>
                 {s.chart && s.chart.data.length > 0 ? (
                   <div className="rounded-2xl border border-outline-variant p-4">
                     <ChatChart spec={s.chart} bare height={300} />

@@ -57,6 +57,13 @@
       "when": 1787718022858,
       "tag": "0007_keep_transactions_forever",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795554222501,
+      "tag": "0008_rate_limits",
+      "breakpoints": true
     }
   ]
 }

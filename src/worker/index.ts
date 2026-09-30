@@ -22,6 +22,7 @@ import { refreshAllRealAssets } from "@/lib/real-assets/refresh";
 import { deliverPendingAlerts } from "@/lib/notifications/deliver";
 import { emitDigests } from "@/lib/notifications/digest";
 import { cleanPendingTransactions } from "@/lib/finance/pendingHygiene";
+import { pruneThrottles } from "@/lib/auth/throttle";
 
 async function runFrequentSync() {
   // Includes connections in `error` status so a transient failure self-heals.
@@ -116,6 +117,9 @@ async function runAssetRefresh() {
 
 async function runDailySnapshots() {
   await snapshotAllUsers();
+  // Expired throttle windows can't block anything; drop them so the table
+  // doesn't grow one row per (email, IP) pair seen forever.
+  await pruneThrottles();
   try {
     const hygiene = await cleanPendingTransactions();
     if (hygiene.removedDuplicates || hygiene.removedStale) {

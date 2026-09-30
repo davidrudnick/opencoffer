@@ -4,7 +4,7 @@ import { Logo } from "@/components/Logo";
 import { MobileChrome } from "@/components/MobileNav";
 import { DrawerProvider } from "@/components/DrawerContext";
 import { DataAutoRefresh } from "@/components/DataAutoRefresh";
-import { DesktopNav } from "@/components/DesktopNav";
+import { DesktopNav } from "@/components/DesktopNavLink";
 import { ToasterProvider } from "@/components/Toaster";
 import { ConfirmProvider } from "@/components/ConfirmDialog";
 
