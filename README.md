@@ -31,6 +31,7 @@ OpenCoffer is read-only against your financial accounts. It syncs through [Simpl
 - **Deterministic transaction rules** — create merchant/name matching rules from transactions before AI categorization runs.
 - **Merchant-cache categorization** — known merchants reuse their most recent category (manual corrections win and stay sticky); only new merchants hit the LLM. See [docs/categorization.md](docs/categorization.md).
 - **Family accounts** — tag an account as held for a child (529/UTMA): it leaves your net worth and allocations, contributions count as gifts, and each family member gets their own allocation + history view. See [docs/family-accounts.md](docs/family-accounts.md).
+- **Recurring charge tracking** — detects billing cadence, normalises to a monthly cost, predicts the next charge, flags lapsed subscriptions and price increases.
 - **Alert push notifications** — deliver in-app alerts to ntfy, Discord, Slack, or a generic webhook.
 - **Bring your own LLM** — OpenAI, Anthropic, any OpenAI-compatible provider, ChatGPT subscription auth, local Ollama, or a self-hosted endpoint.
 - **Persistent chat with finance tools** — model picker, conversation history, category fixes, deterministic chart tools the LLM can call.
