@@ -10,6 +10,7 @@ const CADENCE_LABEL: Record<RecurringMerchant["cadence"], string> = {
   weekly: "Weekly",
   biweekly: "Every 2 weeks",
   monthly: "Monthly",
+  bimonthly: "Every 2 months",
   quarterly: "Quarterly",
   annual: "Yearly",
   irregular: "Irregular",
@@ -39,7 +40,7 @@ export default async function SubscriptionsPage() {
     <>
       <AppBar
         title="Recurring outflows"
-        subtitle="Heuristically detected from transaction history"
+        subtitle="Charges on a consistent schedule, detected from transaction history"
       />
       <div className="space-y-6 p-4 pb-24 md:p-8 md:pb-8">
         <div className="card-elevated mfade mfade-1 grid grid-cols-1 gap-6 sm:grid-cols-3">
@@ -154,7 +155,7 @@ export default async function SubscriptionsPage() {
             {rows.length === 0 && (
               <tr>
                 <td colSpan={7} className="body-m px-4 py-16 text-center text-on-surface-variant">
-                  Nothing detected yet — needs 2+ months of transaction history.
+                  Nothing detected yet — a charge needs to repeat on a schedule at least three times.
                 </td>
               </tr>
             )}

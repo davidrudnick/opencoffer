@@ -42,7 +42,7 @@ import {
 import { categorizeUncategorized, recategorizeAll } from "@/lib/finance/categorize";
 import { backfillNetWorth } from "@/lib/finance/netWorthBackfill";
 import { listRealAssetsForUser } from "@/lib/real-assets/data";
-import { analyzeRecurring, type Charge, type RecurringAnalysis } from "@/lib/finance/recurring";
+import { findRecurringStreams, type Charge, type RecurringAnalysis } from "@/lib/finance/recurring";
 
 export type RecurringMerchant = {
   merchant: string;
@@ -463,7 +463,7 @@ const getHoldings: FinanceTool = {
 const getRecurringMerchants: FinanceTool = {
   name: "get_recurring_merchants",
   description:
-    "Heuristically detect recurring outflow merchants (subscriptions, rent, utilities) by finding merchants that appear in 2+ different months. Each row includes the billing cadence (weekly/biweekly/monthly/quarterly/annual/irregular), monthlyEquivalent cost, nextExpected charge date, active (false = likely cancelled), and priceChange when the latest charge differs ≥5% from before. Useful for 'what are my subscriptions', 'what bills are coming up', or 'did anything get more expensive'.",
+    "Detect recurring outflows (subscriptions, rent, utilities, insurance) by finding merchants billed on a consistent schedule. Stores the user simply shops at often are excluded. A merchant that bills several fixed prices (e.g. app-store subscriptions) is returned as one row per price, named like 'Apple ($9.99)'. Each row includes the billing cadence (weekly/biweekly/monthly/bimonthly/quarterly/annual), monthlyEquivalent cost, nextExpected charge date, active (false = likely cancelled), and priceChange when the latest charge broke ≥5% from a settled price. Useful for 'what are my subscriptions', 'what bills are coming up', or 'did anything get more expensive'.",
   schema: z.object({ days: z.number().int().min(30).max(730) }).strict(),
   execute: async ({ days }, { userId }) => {
     const ids = await householdUserIds(userId);
@@ -505,20 +505,25 @@ const getRecurringMerchants: FinanceTool = {
     const results: RecurringMerchant[] = [];
     for (const b of byMerchant.values()) {
       if (b.months.size < 2) continue;
-      const a = analyzeRecurring(b.charges);
-      if (!a) continue;
-      results.push({
-        merchant: b.sample,
-        months: b.months.size,
-        typicalAmount: a.typicalAmount,
-        lastDate: a.lastDate,
-        totalCharges: b.charges.length,
-        cadence: a.cadence,
-        monthlyEquivalent: a.monthlyEquivalent,
-        nextExpected: a.nextExpected,
-        active: a.active,
-        priceChange: a.priceChange,
-      });
+      // Merchants you merely shop at often have no billing cadence and yield
+      // no streams; a merchant billing several fixed prices yields one each.
+      for (const stream of findRecurringStreams(b.charges)) {
+        const a = stream.analysis;
+        const months = new Set(stream.charges.map((c) => c.date.toISOString().slice(0, 7)));
+        results.push({
+          merchant:
+            stream.amount == null ? b.sample : `${b.sample} ($${stream.amount.toFixed(2)})`,
+          months: months.size,
+          typicalAmount: a.typicalAmount,
+          lastDate: a.lastDate,
+          totalCharges: stream.charges.length,
+          cadence: a.cadence,
+          monthlyEquivalent: a.monthlyEquivalent,
+          nextExpected: a.nextExpected,
+          active: a.active,
+          priceChange: a.priceChange,
+        });
+      }
     }
     // Active subscriptions first, then the longest-running.
     return results.sort(

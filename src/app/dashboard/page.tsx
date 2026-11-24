@@ -281,7 +281,7 @@ export default async function Dashboard() {
               ))}
               {activeRecurring.length === 0 && (
                 <li className="body-m py-6 text-center text-on-surface-variant">
-                  No recurring merchants yet — needs 2+ months of history.
+                  No recurring charges yet — one needs to repeat on a schedule at least three times.
                 </li>
               )}
             </ul>
