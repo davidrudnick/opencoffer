@@ -157,13 +157,27 @@ test("mcp tool integration", { skip: !ENABLED ? "run via scripts/test-mcp.mjs" :
   };
   const near = (a: number, b: number, what: string) =>
     assert.ok(Math.abs(a - b) < 0.005, `${what}: expected ${b}, got ${a}`);
-  const mcpCtx = { userId: u1.id, tokenPrefix: "oc_test0000" };
+  // A write-scoped token sees every tool; read-only behaviour is covered below.
+  const mcpCtx = { userId: u1.id, tokenPrefix: "oc_test0000", scopes: ["all", "write"] };
   const rpc = (method: string, params?: unknown) =>
     handleMcpRequest({ jsonrpc: "2.0", id: 1, method, params } as never, mcpCtx);
 
   /* ------------------------------------------------------------------ */
   /* MCP protocol invariants                                             */
   /* ------------------------------------------------------------------ */
+
+  await t.test("read-only tokens neither list nor run mutating tools", async () => {
+    const readOnly = { userId: u1.id, tokenPrefix: "oc_test0000", scopes: ["all"] };
+    const ro = (method: string, params?: unknown) =>
+      handleMcpRequest({ jsonrpc: "2.0", id: 1, method, params } as never, readOnly);
+    const listed = ((await ro("tools/list"))!.result as { tools: Array<{ name: string }> }).tools.map((x) => x.name);
+    const mutating = financeTools.filter((x) => x.mutates).map((x) => x.name);
+    assert.ok(mutating.includes("set_account_held_for"));
+    for (const name of mutating) assert.ok(!listed.includes(name), `${name} must be hidden`);
+    assert.equal(listed.length, financeTools.length - mutating.length);
+    const denied = (await ro("tools/call", { name: "forget", arguments: { key: "nope" } }))!;
+    assert.equal((denied as { error?: { code: number } }).error?.code, -32001);
+  });
 
   await t.test("tools/list schema matches validator: optionality + no empty property schemas", async () => {
     const res = (await rpc("tools/list"))!;
