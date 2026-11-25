@@ -42,6 +42,7 @@ import {
 import { categorizeUncategorized, recategorizeAll } from "@/lib/finance/categorize";
 import { backfillNetWorth } from "@/lib/finance/netWorthBackfill";
 import { listRealAssetsForUser } from "@/lib/real-assets/data";
+import { isStaleBalance } from "@/lib/finance/accountFreshness";
 import { findRecurringStreams, type Charge, type RecurringAnalysis } from "@/lib/finance/recurring";
 
 export type RecurringMerchant = {
@@ -182,7 +183,7 @@ export type FinanceTool<TSchema extends z.ZodTypeAny = z.ZodTypeAny> = {
 const getAccounts: FinanceTool = {
   name: "get_accounts",
   description:
-    "List the user's financial accounts with balances, including SimpleFIN-synced and manual accounts. Each account has `source`, `type` (depository/credit/investment/loan) and `group` (cash/credit/retirement/brokerage/hsa/loan/other). Use `group` for analysis — e.g. 'cash' = spendable checking+savings, 'retirement' = 401k/IRA/HSA-like, 'brokerage' = taxable investments. Accounts with `heldFor` set hold money for that family member (e.g. a child's 529) and are excluded from the user's own net worth and analysis. Accounts with `archived: true` have no live feed (their connection was removed): their transaction history is intact and searchable, but `currentBalance` is frozen at the last sync and is EXCLUDED from net worth and every balance total — never add an archived account into a total.",
+    "List the user's financial accounts with balances, including SimpleFIN-synced and manual accounts. Each account has `source`, `type` (depository/credit/investment/loan) and `group` (cash/credit/retirement/brokerage/hsa/loan/other). Use `group` for analysis — e.g. 'cash' = spendable checking+savings, 'retirement' = 401k/IRA/HSA-like, 'brokerage' = taxable investments. Accounts with `heldFor` set hold money for that family member (e.g. a child's 529) and are excluded from the user's own net worth and analysis. `institution` is the bank or broker, `balanceAsOf` is when the provider last obtained the balance, and `stale: true` means that institution has stopped updating (its link needs repair): recent transactions for that account are missing, so say so before quoting spending or cash-flow totals that depend on it. Accounts with `archived: true` have no live feed (their connection was removed): their transaction history is intact and searchable, but `currentBalance` is frozen at the last sync and is EXCLUDED from net worth and every balance total — never add an archived account into a total.",
   schema: z.object({}).strict(),
   execute: async (_args, { userId }) => {
     const ids = await householdUserIds(userId);
@@ -207,6 +208,9 @@ const getAccounts: FinanceTool = {
       currentBalance: num(a.currentBalance),
       availableBalance: num(a.availableBalance),
       currency: a.isoCurrencyCode,
+      institution: a.institutionName,
+      balanceAsOf: a.balanceDate,
+      stale: a.archivedAt == null && isStaleBalance(a.balanceDate),
     }));
   },
 };

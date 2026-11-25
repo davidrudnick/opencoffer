@@ -251,6 +251,62 @@ test("app integration", { skip: !ENABLED ? "run via scripts/test-mcp.mjs" : fals
     assert.equal(after.length, 1, "daily dedupe");
   });
 
+  await t.test("evaluateAlerts: sync_stale names an institution that stopped updating, once per outage", async () => {
+    const { evaluateAlerts } = await import("@/lib/finance/alerts");
+    const { staleInstitutionsForUsers } = await import("@/lib/finance/accountFreshness");
+    const u = await mkUser("staleinst@test.local");
+    // The connection itself looks healthy enough to keep syncing, but reports an
+    // error for one bank — exactly the partial outage this exists to catch.
+    const [conn] = await db
+      .insert(s.connections)
+      .values({
+        userId: u.id,
+        accessUrlCipher: "x",
+        label: "Bridge",
+        status: "error",
+        lastSyncedAt: new Date(),
+        error: ["Connection to Quiet Bank may need attention."],
+      })
+      .returning();
+    const stoppedOn = new Date(Date.now() - 20 * 86_400_000);
+    const account = (ext: string, name: string, institutionName: string, balanceDate: Date | null, extra = {}) => ({
+      connectionId: conn.id,
+      userId: u.id,
+      externalAccountId: ext,
+      name,
+      type: "depository",
+      accountGroup: "cash",
+      currentBalance: "100",
+      institutionName,
+      institutionDomain: `${institutionName.toLowerCase().replace(/\s+/g, "")}.test`,
+      balanceDate,
+      ...extra,
+    });
+    await db.insert(s.financialAccounts).values([
+      account("fresh-1", "Fresh Checking", "Busy Bank", new Date()),
+      account("quiet-1", "Quiet Checking", "Quiet Bank", stoppedOn),
+      account("quiet-2", "Quiet Savings", "Quiet Bank", stoppedOn),
+      account("quiet-3", "Quiet Closed", "Quiet Bank", stoppedOn, { archivedAt: new Date() }),
+      account("nodate-1", "Not Yet Synced", "New Bank", null),
+    ]);
+
+    const stale = await staleInstitutionsForUsers([u.id]);
+    assert.deepEqual(stale.map((x) => x.name), ["Quiet Bank"]);
+    assert.equal(stale[0].accounts.length, 2, "archived account is not reported");
+
+    await db.insert(s.alertRules).values({ userId: u.id, kind: "sync_stale", threshold: "24", enabled: true });
+    await evaluateAlerts(u.id);
+    const alerts = await db.select().from(s.alerts).where(and(eq(s.alerts.userId, u.id), eq(s.alerts.kind, "sync_stale")));
+    assert.equal(alerts.length, 1, "the institution alert replaces the generic connection-error alert");
+    assert.equal(alerts[0].title, "Quiet Bank has stopped updating");
+    assert.match(alerts[0].body ?? "", /Quiet Checking, Quiet Savings/);
+    assert.match(alerts[0].body ?? "", /Provider says: Connection to Quiet Bank may need attention/);
+
+    await evaluateAlerts(u.id);
+    const after = await db.select().from(s.alerts).where(and(eq(s.alerts.userId, u.id), eq(s.alerts.kind, "sync_stale")));
+    assert.equal(after.length, 1, "same outage does not alert again");
+  });
+
   await t.test("authenticateMcpToken: valid, revoked, garbage", async () => {
     const { authenticateMcpToken } = await import("@/lib/mcp/server");
     const { generateToken } = await import("@/lib/crypto");

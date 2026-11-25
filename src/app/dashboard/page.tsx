@@ -8,6 +8,9 @@ import { AppBar } from "@/components/AppBar";
 import { ArrowUpRight, Bot, Plus, Repeat, TrendingUp, PiggyBank } from "lucide-react";
 import { SpendingDrilldown } from "./SpendingDrilldown";
 import { InsightsCard } from "@/components/InsightsCard";
+import { StaleDataNotice } from "@/components/StaleDataNotice";
+import { staleInstitutionsForUsers } from "@/lib/finance/accountFreshness";
+import { householdUserIds } from "@/lib/household";
 
 async function callTool<T>(name: string, args: Record<string, unknown>, userId: string) {
   const t = findTool(name)!;
@@ -70,6 +73,9 @@ export default async function Dashboard() {
     );
   }
 
+  // The figures below cover the whole household, so the warning must too.
+  const staleInstitutions = await staleInstitutionsForUsers(await householdUserIds(userId));
+
   const months = new Map<string, number>();
   for (const r of spending) months.set(r.period, (months.get(r.period) ?? 0) + r.total);
   const chartData = [...months.entries()].sort().slice(-6).map(([month, total]) => ({
@@ -130,6 +136,7 @@ export default async function Dashboard() {
       />
 
       <div className="mx-auto max-w-6xl space-y-6 p-4 pb-28 md:space-y-8 md:p-8 md:pb-8">
+        <StaleDataNotice institutions={staleInstitutions} />
         <section className="mfade mfade-1 flex flex-wrap items-end justify-between gap-4">
           <div>
             <div className="eyebrow">Portfolio overview</div>

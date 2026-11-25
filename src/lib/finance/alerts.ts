@@ -17,6 +17,7 @@ import {
   type RecurringMerchant,
 } from "@/lib/finance/tools";
 import { householdUserIds } from "@/lib/household";
+import { describeStaleInstitution, staleInstitutionsForUsers } from "@/lib/finance/accountFreshness";
 
 export const ALERT_KINDS = [
   "large_tx",
@@ -238,9 +239,11 @@ async function evaluateCardDormant(userId: string, rule: typeof alertRules.$infe
 }
 
 /**
- * sync_stale: health check on the SimpleFIN pipeline itself. Fires when any
- * active connection hasn't successfully synced within `threshold` hours
- * (default 24) or is sitting in status='error'. Evaluated for every user
+ * sync_stale: health check on the SimpleFIN pipeline. Fires when any active
+ * connection hasn't successfully synced within `threshold` hours (default 24)
+ * or is sitting in status='error', and — separately, once per outage — when a
+ * single institution's accounts stop updating while the connection keeps
+ * syncing (see accountFreshness.ts). Evaluated for every user
  * with rules on each worker tick — including users whose sync FAILED, which
  * is exactly when this needs to fire. Dedupes daily per user.
  */
@@ -251,9 +254,41 @@ async function evaluateSyncStale(userId: string, rule: typeof alertRules.$inferS
   const active = conns.filter((c) => c.status !== "disconnected");
   if (active.length === 0) return;
 
-  const unhealthy = active.filter(
-    (c) => c.status === "error" || !c.lastSyncedAt || c.lastSyncedAt < cutoff,
+  // One institution going quiet while the rest keep syncing. Alerted once per
+  // outage (keyed on the day it stopped), naming the bank and its accounts.
+  const stale = await staleInstitutionsForUsers([userId]);
+  const providerMessages = active.flatMap((c) =>
+    Array.isArray(c.error) ? (c.error as unknown[]).filter((e): e is string => typeof e === "string") : [],
   );
+  for (const inst of stale) {
+    const related = providerMessages.filter((m) => m.toLowerCase().includes(inst.name.toLowerCase()));
+    await emit({
+      userId,
+      ruleId: rule.id,
+      kind: "sync_stale",
+      title: `${inst.name} has stopped updating`,
+      body: [
+        `${describeStaleInstitution(inst)}.`,
+        `Accounts: ${inst.accounts.map((a) => a.name).join(", ")}.`,
+        ...related.map((m) => `Provider says: ${m}`),
+        "Spending, cash flow and balances are incomplete until the link is repaired at your SimpleFIN bridge.",
+      ].join("\n"),
+      meta: {
+        institution: inst.name,
+        lastUpdated: inst.lastUpdated.toISOString(),
+        accountIds: inst.accounts.map((a) => a.id),
+      },
+      dedupeKey: `sync_stale:institution:${inst.key}:${inst.lastUpdated.toISOString().slice(0, 10)}`,
+    });
+  }
+
+  // The pipeline itself: a connection that has not synced at all, or one in
+  // error for a reason the stale-institution alerts above do not already cover.
+  const notRunning = active.filter((c) => !c.lastSyncedAt || c.lastSyncedAt < cutoff);
+  const erroring = stale.length
+    ? []
+    : active.filter((c) => c.status === "error" && !notRunning.includes(c));
+  const unhealthy = [...notRunning, ...erroring];
   if (unhealthy.length === 0) return;
 
   const lines = unhealthy.map((c) => {

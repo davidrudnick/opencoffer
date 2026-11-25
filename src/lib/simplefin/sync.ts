@@ -73,6 +73,11 @@ export async function syncConnection(
     accountsTouched++;
     const { type, subtype } = classifyAccount(a);
     const accountGroup = classifyAccountGroup(a, type);
+    const institutionName = a.org?.name?.trim() || null;
+    const institutionDomain = a.org?.domain?.trim() || null;
+    const balanceSeconds = Number(a["balance-date"]);
+    const balanceDate =
+      Number.isFinite(balanceSeconds) && balanceSeconds > 0 ? new Date(balanceSeconds * 1000) : null;
 
     // Re-adopt captured history. If this external account was already synced
     // under a connection that has since been removed, its row is sitting
@@ -116,6 +121,9 @@ export async function syncConnection(
         currentBalance: n(a.balance),
         availableBalance: n(a["available-balance"] ?? a.balance),
         isoCurrencyCode: a.currency?.trim() || "USD",
+        institutionName,
+        institutionDomain,
+        balanceDate,
       })
       .onConflictDoUpdate({
         target: [financialAccounts.connectionId, financialAccounts.externalAccountId],
@@ -129,6 +137,11 @@ export async function syncConnection(
           currentBalance: n(a.balance),
           availableBalance: n(a["available-balance"] ?? a.balance),
           isoCurrencyCode: a.currency?.trim() || "USD",
+          institutionName,
+          institutionDomain,
+          // Keep the last known date if the provider omits it, rather than
+          // erasing the evidence of when this account last really updated.
+          balanceDate: balanceDate ?? sql`${financialAccounts.balanceDate}`,
           // An account we are actively syncing is by definition not archived.
           archivedAt: null,
           updatedAt: new Date(),

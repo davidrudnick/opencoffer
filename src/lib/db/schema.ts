@@ -205,6 +205,15 @@ export const financialAccounts = pgTable(
     currentBalance: numeric("current_balance", { precision: 19, scale: 4 }),
     availableBalance: numeric("available_balance", { precision: 19, scale: 4 }),
     isoCurrencyCode: text("iso_currency_code").default("USD"),
+    /** Institution this account belongs to, as reported by the provider (e.g.
+     *  "Ally Bank" / "www.ally.com"). One connection usually spans several. */
+    institutionName: text("institution_name"),
+    institutionDomain: text("institution_domain"),
+    /** When the provider last obtained this balance from the institution
+     *  (SimpleFIN's `balance-date`). Unlike `updatedAt`, which moves on every
+     *  sync, this stops advancing when the institution's link breaks — it is the
+     *  only signal that one bank has gone quiet while the rest keep syncing. */
+    balanceDate: timestamp("balance_date", { mode: "date" }),
     /** Set when the account's feed is gone (its connection was removed). The row
      *  and all its transactions are kept forever, but a frozen balance must not
      *  keep counting toward net worth, so every balance aggregate excludes

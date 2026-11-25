@@ -6,6 +6,8 @@ import { eq, sql } from "drizzle-orm";
 import { formatDate } from "@/lib/utils";
 import { ConnectionsClient } from "./ConnectionsClient";
 import { AppBar } from "@/components/AppBar";
+import { StaleDataNotice } from "@/components/StaleDataNotice";
+import { staleInstitutionsForUsers } from "@/lib/finance/accountFreshness";
 
 export default async function ConnectionsPage() {
   const session = await auth();
@@ -45,6 +47,14 @@ export default async function ConnectionsPage() {
     createdAtFmt: it.createdAt ? formatDate(it.createdAt) : "—",
     lastSyncedAtFmt: it.lastSyncedAt ? formatDate(it.lastSyncedAt) : "never",
   }));
+
+  const staleInstitutions = await staleInstitutionsForUsers([session.user.id]);
+  const staleByKey = Object.fromEntries(
+    staleInstitutions.map((s) => [
+      s.key,
+      { lastUpdatedFmt: formatDate(s.lastUpdated), accounts: s.accounts.length, daysStale: s.daysStale },
+    ]),
+  );
 
   const llmList = await db
     .select({
@@ -88,7 +98,8 @@ export default async function ConnectionsPage() {
             </div>
           </div>
         </div>
-        <ConnectionsClient items={safeItems} llms={llmList} />
+        <StaleDataNotice institutions={staleInstitutions} linkToConnections={false} />
+        <ConnectionsClient items={safeItems} llms={llmList} staleByKey={staleByKey} />
       </div>
     </>
   );

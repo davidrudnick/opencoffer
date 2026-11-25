@@ -7,6 +7,8 @@ import { Plus, RefreshCw, Sparkles, History } from "lucide-react";
 import { useConfirm } from "@/components/ConfirmDialog";
 
 type Institution = { name: string; domain: string | null; accounts: number };
+/** Keyed the same way as accountFreshness: domain when known, else the name, lower-cased. */
+type StaleByKey = Record<string, { lastUpdatedFmt: string; accounts: number; daysStale: number }>;
 type Item = {
   id: string;
   orgName: string | null;
@@ -49,8 +51,17 @@ type CategorizeJobResponse = {
   error?: string;
 };
 
-export function ConnectionsClient({ items, llms }: { items: Item[]; llms: Llm[] }) {
+export function ConnectionsClient({
+  items,
+  llms,
+  staleByKey = {},
+}: {
+  items: Item[];
+  llms: Llm[];
+  staleByKey?: StaleByKey;
+}) {
   const confirm = useConfirm();
+  const staleFor = (inst: Institution) => staleByKey[(inst.domain?.trim() || inst.name).toLowerCase()];
   const analysisDefault =
     llms.find((l) => l.useForAnalysis)?.id ?? llms.find((l) => l.isDefault)?.id ?? llms[0]?.id ?? "";
   const [analysisModel, setAnalysisModel] = useState(analysisDefault);
@@ -379,6 +390,14 @@ export function ConnectionsClient({ items, llms }: { items: Item[]; llms: Llm[] 
                     {it.institutions.map((inst, i) => (
                       <div key={i} className="flex items-baseline gap-2">
                         <span className="text-on-surface">{inst.name}</span>
+                        {staleFor(inst) && (
+                          <span
+                            className="badge badge-error"
+                            title={`${staleFor(inst)!.accounts} account(s) last updated ${staleFor(inst)!.lastUpdatedFmt}`}
+                          >
+                            stale since {staleFor(inst)!.lastUpdatedFmt}
+                          </span>
+                        )}
                         <span className="body-s text-on-surface-variant">
                           {inst.domain ? `· ${inst.domain}` : ""}
                           {inst.accounts > 0 ? ` · ${inst.accounts} acct${inst.accounts === 1 ? "" : "s"}` : ""}
