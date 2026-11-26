@@ -12,6 +12,8 @@ export type TransactionFilters = {
   accountId?: string | null;
   category?: string | null;
   subcategory?: string | null;
+  /** needs = no category · ai = unreviewed AI placeholder · payee = copied from your last choice · manual = set by you or a rule */
+  status?: "needs" | "ai" | "payee" | "manual" | null;
   startDate?: string | null;
   endDate?: string | null;
 };
@@ -25,6 +27,7 @@ export function parseTransactionFilters(params: URLSearchParams): TransactionFil
     accountId: get("accountId") ?? get("account"),
     category: get("category"),
     subcategory: get("subcategory"),
+    status: (["needs", "ai", "payee", "manual"] as const).find((v) => v === get("status")) ?? null,
     startDate: get("startDate") ?? get("from"),
     endDate: get("endDate") ?? get("to"),
   };
@@ -37,6 +40,7 @@ export function transactionFiltersToQuery(filters: TransactionFilters): URLSearc
   if (filters.accountId) params.set("accountId", filters.accountId);
   if (filters.category) params.set("category", filters.category);
   if (filters.subcategory) params.set("subcategory", filters.subcategory);
+  if (filters.status) params.set("status", filters.status);
   if (filters.startDate) params.set("startDate", filters.startDate);
   if (filters.endDate) params.set("endDate", filters.endDate);
   return params;
@@ -89,6 +93,18 @@ export async function transactionWhere(
       sql`lower(coalesce(case when ${transactions.overrideCategory} is not null then ${transactions.overrideSubcategory}
         else coalesce(${transactions.aiSubcategory}, ${transactions.subcategory}) end, '')) = lower(${filters.subcategory})`,
     );
+  }
+
+  if (filters.status === "manual") conditions.push(sql`${transactions.overrideCategory} is not null`);
+  if (filters.status === "payee") {
+    conditions.push(sql`${transactions.overrideCategory} is null and ${transactions.autoCategorySource} = 'payee'`);
+  }
+  if (filters.status === "ai") {
+    conditions.push(sql`${transactions.overrideCategory} is null and ${transactions.aiCategory} is not null
+      and coalesce(${transactions.autoCategorySource}, 'ai') = 'ai'`);
+  }
+  if (filters.status === "needs") {
+    conditions.push(sql`coalesce(${transactions.overrideCategory}, ${transactions.aiCategory}, ${transactions.category}) is null`);
   }
 
   if (filters.search) {

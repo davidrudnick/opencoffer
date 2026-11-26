@@ -797,6 +797,57 @@ test("mcp tool integration", { skip: !ENABLED ? "run via scripts/test-mcp.mjs" :
     assert.deepEqual(audit, { accountId: ia.id, rowCount: 4, firstDate: day(30), lastDate: day(2), allowOverlap: false }, "audit log keeps a summary, not the rows");
   });
 
+  await t.test("AI off: payee defaults from manual choices, always-review payees wait", async () => {
+    const [mu] = await db.insert(s.users).values({ email: "manual@test.local", name: "Manual" }).returning();
+    const [ma] = await db
+      .insert(s.financialAccounts)
+      .values({ userId: mu.id, externalAccountId: "manual-ext-1", name: "Manual Card (8888)", type: "credit", accountGroup: "credit", currentBalance: "0", source: "simplefin" })
+      .returning();
+    const tx = async (name: string, daysAgo: number, extra: Partial<typeof s.transactions.$inferInsert> = {}) => {
+      const [row] = await db
+        .insert(s.transactions)
+        .values({ accountId: ma.id, userId: mu.id, externalTxId: `m-${Math.random()}`, date: d(daysAgo), amount: "-20", name, ...extra })
+        .returning();
+      return row;
+    };
+    const off: { ok: boolean } = await call("set_ai_categorization", { enabled: false }, mu.id);
+    assert.equal(off.ok, true);
+    // Earlier history: one manual choice, one AI pick.
+    await tx("CORNER CAFE", 30, { overrideCategory: "Food", overrideSubcategory: "Coffee & snacks" });
+    await tx("MYSTERY SHOP", 30, { aiCategory: "Shopping", aiClassifiedAt: new Date(), autoCategorySource: "ai" });
+    await tx("AMAZON MKTPL", 30, { overrideCategory: "Shopping", overrideSubcategory: "Household supplies" });
+    await call("set_payee_review", { payee: "AMAZON MKTPL", alwaysReview: true }, mu.id);
+    const cafe = await tx("CORNER CAFE", 1);
+    const mystery = await tx("MYSTERY SHOP", 1);
+    const fresh = await tx("BRAND NEW PLACE", 1);
+    const amazon = await tx("AMAZON MKTPL", 1);
+
+    const { categorizeUncategorized } = await import("@/lib/finance/categorize");
+    const report = await categorizeUncategorized(mu.id);
+    assert.equal(report.fromCache, 1, "only the manually categorized payee is filled in");
+    const get = async (id: string) => (await db.select().from(s.transactions).where(eq(s.transactions.id, id)))[0];
+    const c = await get(cafe.id);
+    assert.deepEqual([c.aiCategory, c.aiSubcategory, c.autoCategorySource], ["Food", "Coffee & snacks", "payee"], "copied from your last choice");
+    assert.equal((await get(mystery.id)).aiCategory, null, "an earlier AI pick is never copied with AI off");
+    assert.equal((await get(fresh.id)).aiCategory, null, "a new payee waits for you");
+    assert.equal((await get(amazon.id)).aiCategory, null, "an always-review payee waits even with history");
+
+    const refused: { ok: boolean; error: string } = await call("run_categorization", { mode: "all", limit: 10 }, mu.id);
+    assert.equal(refused.ok, false, "AI recategorization is refused while AI is off");
+    assert.match(refused.error, /AI categorization is off/);
+
+    // Status filter sees the three states.
+    const { transactionWhere } = await import("@/lib/finance/transactionFilters");
+    const count = async (status: "needs" | "ai" | "payee" | "manual") =>
+      (await db.select({ id: s.transactions.id }).from(s.transactions)
+        .leftJoin(s.financialAccounts, eq(s.financialAccounts.id, s.transactions.accountId))
+        .where(await transactionWhere(mu.id, { status }))).length;
+    assert.equal(await count("payee"), 1);
+    assert.equal(await count("ai"), 1);
+    assert.equal(await count("manual"), 2);
+    assert.equal(await count("needs"), 3);
+  });
+
   await t.test("every registered tool was exercised", () => {
     const missing = financeTools.map((x) => x.name).filter((n) => !called.has(n));
     assert.deepEqual(missing, [], `uncovered tools: ${missing.join(", ")}`);

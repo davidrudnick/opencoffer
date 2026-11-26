@@ -54,6 +54,7 @@ import {
   resolveCategory,
   setCategoryKind,
 } from "@/lib/finance/taxonomy";
+import { setAiCategorization, setAlwaysReview } from "@/lib/finance/payees";
 import {
   firstSyncedDate,
   insertImportRows,
@@ -1829,7 +1830,7 @@ const runCategorization: FinanceTool = {
   name: "run_categorization",
   mutates: true,
   description:
-    "Write tool: run the AI categorizer for the user's transactions. Use mode='uncategorized' to classify only rows without AI/manual category; use mode='all' only when the user explicitly asks to recategorize everything because it overwrites AI categories while preserving manual overrides.",
+    "Write tool: run the categorizer for the user's transactions. Use mode='uncategorized' to classify only rows without a category; use mode='all' only when the user explicitly asks to recategorize everything because it overwrites AI categories while preserving manual overrides. When the user has AI categorization turned off, the model is never called: mode='uncategorized' only copies each payee's last manual category, and mode='all' is refused.",
   schema: z
     .object({
       mode: z.enum(["uncategorized", "all"]),
@@ -1837,11 +1838,15 @@ const runCategorization: FinanceTool = {
     })
     .strict(),
   execute: async ({ mode, limit }, { userId }) => {
-    const report =
-      mode === "all"
-        ? await recategorizeAll(userId, { limit })
-        : await categorizeUncategorized(userId, { limit });
-    return { ok: true, mode, ...report };
+    try {
+      const report =
+        mode === "all"
+          ? await recategorizeAll(userId, { limit })
+          : await categorizeUncategorized(userId, { limit });
+      return { ok: true, mode, ...report };
+    } catch (e) {
+      return { ok: false, mode, error: e instanceof Error ? e.message : "categorization failed" };
+    }
   },
 };
 
@@ -2176,6 +2181,30 @@ const listCategories: FinanceTool = {
   },
 };
 
+const setAiCategorizationTool: FinanceTool = {
+  name: "set_ai_categorization",
+  mutates: true,
+  description:
+    "Write tool: turn AI categorization on or off for the user. Off: the AI is never called; new transactions from a payee the user has categorized before get that payee's last manual category, and others stay uncategorized for the user. Existing AI categories stay as unreviewed placeholders either way.",
+  schema: z.object({ enabled: z.boolean() }).strict(),
+  execute: async ({ enabled }, { userId }) => {
+    await setAiCategorization(userId, enabled);
+    return { ok: true, aiCategorization: enabled };
+  },
+};
+
+const setPayeeReview: FinanceTool = {
+  name: "set_payee_review",
+  mutates: true,
+  description:
+    "Write tool: mark a payee as always needing manual review (alwaysReview=true), so its new transactions never copy its last category and wait for a manual one. Use for payees whose category varies (Amazon, Zelle to different people, checks). `payee` is the merchant name as transactions show it, or the description when there is no merchant; matching is case-insensitive and exact.",
+  schema: z.object({ payee: z.string().min(1).max(500), alwaysReview: z.boolean() }).strict(),
+  execute: async ({ payee, alwaysReview }, { userId }) => {
+    await setAlwaysReview(userId, payee, alwaysReview);
+    return { ok: true, payee: payee.trim().toLowerCase(), alwaysReview };
+  },
+};
+
 const editCategories: FinanceTool = {
   name: "edit_categories",
   mutates: true,
@@ -2253,6 +2282,8 @@ export const financeTools: FinanceTool[] = [
   importTransactions,
   listCategories,
   editCategories,
+  setAiCategorizationTool,
+  setPayeeReview,
   getInsights,
   setAccountGroup,
   setAccountHeldFor,

@@ -12,17 +12,24 @@
  * ai_category over the raw category from the aggregator (which is null for
  * SimpleFIN anyway). Idempotent: only touches rows where ai_classified_at IS NULL.
  *
+ * With AI categorization turned off (Settings → Categories), the model is never
+ * called: rules apply, then each new transaction from a payee you've categorized
+ * before gets that payee's last MANUAL category (auto_category_source = "payee"),
+ * and everything else waits for you. Payees marked "always review" never get a
+ * copied category in either mode.
+ *
  * Triggered from:
  *   - End of every syncConnection (fire-and-forget so the API call returns fast).
  *   - Manual POST /api/finance/categorize.
  *   - Worker cron.
  */
 
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { transactions, financialAccounts, llmCredentials, users } from "@/lib/db/schema";
 import { applyCategoryRules } from "@/lib/finance/rules";
 import { DEFAULT_TAXONOMY, getTaxonomy, type TaxonomyNode } from "@/lib/finance/taxonomy";
+import { aiCategorizationEnabled, alwaysReviewKeys } from "@/lib/finance/payees";
 import { getModel } from "@/lib/llm/providers";
 import { streamText } from "ai";
 
@@ -105,7 +112,8 @@ type MerchantCacheEntry = {
  * and it makes manual overrides sticky for future syncs. The amount sign is
  * part of the key so refunds never inherit the purchase category.
  */
-async function loadMerchantCache(userId: string): Promise<Map<string, MerchantCacheEntry>> {
+async function loadMerchantCache(userId: string, manualOnly = false): Promise<Map<string, MerchantCacheEntry>> {
+  const source = manualOnly ? sql`override_category` : sql`coalesce(override_category, ai_category)`;
   const res = await db.execute(sql`
     select distinct on (key, neg)
       lower(coalesce(merchant_name, name)) as key,
@@ -117,7 +125,7 @@ async function loadMerchantCache(userId: string): Promise<Map<string, MerchantCa
       is_transfer
     from transactions
     where user_id = ${userId}
-      and coalesce(override_category, ai_category) is not null
+      and ${source} is not null
     order by key, neg, date desc
   `);
   const map = new Map<string, MerchantCacheEntry>();
@@ -160,18 +168,20 @@ export async function categorizeUncategorized(
 ): Promise<CategorizeReport> {
   await applyCategoryRules(userId);
 
+  const aiOn = await aiCategorizationEnabled(userId);
   // Pick a credential: explicit override > useForAnalysis > isDefault > first.
-  const creds = await db.select().from(llmCredentials).where(eq(llmCredentials.userId, userId));
+  const creds = aiOn ? await db.select().from(llmCredentials).where(eq(llmCredentials.userId, userId)) : [];
   const cred = opts.credentialId
     ? creds.find((c) => c.id === opts.credentialId)
     : creds.find((c) => c.useForAnalysis) ??
       creds.find((c) => c.isDefault) ??
       creds[0];
-  if (!cred) {
+  if (aiOn && !cred) {
     console.warn("[categorize] no LLM credential for user", userId);
     return { scanned: 0, classified: 0, fromCache: 0, failedBatches: 0, flippedToTransfer: 0 };
   }
-  console.log(`[categorize] using ${cred.label} (${cred.provider}/${cred.model})`);
+  if (cred) console.log(`[categorize] using ${cred.label} (${cred.provider}/${cred.model})`);
+  else console.log("[categorize] AI categorization is off: applying payee defaults only");
 
   // Pull unclassified rows joined with account context so the model has enough signal.
   const rows: Row[] = await db
@@ -195,6 +205,9 @@ export async function categorizeUncategorized(
         isNull(transactions.overrideCategory),
       ),
     )
+    // Newest first: with AI off, payees you haven't categorized stay pending, so
+    // a fixed window must not keep starving the latest transactions.
+    .orderBy(desc(transactions.date))
     .limit(opts.limit ?? 1000)
     .then((r) =>
       r.map((x) => ({
@@ -219,13 +232,17 @@ export async function categorizeUncategorized(
   if (rows.length === 0) return report;
 
   const choices = toChoices(await getTaxonomy(userId));
+  const reviewKeys = await alwaysReviewKeys(userId);
 
   // First pass: known merchants get their category copied instead of an LLM call.
-  const cache = await loadMerchantCache(userId);
+  // With AI off, only your own (manual) choices are copied.
+  const cache = await loadMerchantCache(userId, !aiOn);
   const needModel: Row[] = [];
   const now0 = new Date();
   for (const row of rows) {
-    const key = `${(row.merchantName ?? row.name).toLowerCase()}|${Number(row.amount) < 0}`;
+    const payee = (row.merchantName ?? row.name).toLowerCase();
+    if (reviewKeys.has(payee)) continue; // always waits for a manual category
+    const key = `${payee}|${Number(row.amount) < 0}`;
     const cached = VOLATILE_MERCHANT.test(key) ? undefined : cache.get(key);
     // A cached category from an older list that no longer exists goes to the model.
     const checked = cached ? checkChoice(choices, cached.category, cached.subcategory) : null;
@@ -241,8 +258,9 @@ export async function categorizeUncategorized(
       .set({
         aiCategory: hit.category,
         aiSubcategory: hit.subcategory,
-        aiConfidence: "0.95",
+        aiConfidence: aiOn ? "0.95" : null,
         aiClassifiedAt: now0,
+        autoCategorySource: aiOn ? "ai" : "payee",
         isTransfer: newIsTransfer,
         isRecurring: hit.is_recurring,
         recurrenceCadence: hit.recurrence_cadence,
@@ -251,7 +269,7 @@ export async function categorizeUncategorized(
     report.fromCache++;
     report.classified++;
   }
-  if (needModel.length === 0) return report;
+  if (needModel.length === 0 || !aiOn || !cred) return report;
 
   const model = await getModel(cred);
 
@@ -297,6 +315,7 @@ export async function categorizeUncategorized(
           aiSubcategory: v.subcategory,
           aiConfidence: String(Math.max(0, Math.min(1, v.confidence ?? 0))),
           aiClassifiedAt: now,
+          autoCategorySource: "ai",
           isTransfer: newIsTransfer,
           isRecurring: v.is_recurring === true,
           recurrenceCadence: v.is_recurring ? (v.recurrence_cadence ?? "monthly") : null,
@@ -382,14 +401,18 @@ export function parseVerdicts(raw: string, choices: CategoryChoices = DEFAULT_CH
   }
 }
 
-/** Re-categorize EVERY transaction (wipes ai_classified_at first). */
+/** Re-categorize EVERY transaction with the AI (wipes ai_classified_at first).
+ *  Refused while AI categorization is off, since it would erase the placeholders. */
 export async function recategorizeAll(
   userId: string,
   opts: { credentialId?: string; limit?: number; onProgress?: (report: CategorizeReport) => void | Promise<void> } = {},
 ): Promise<CategorizeReport> {
+  if (!(await aiCategorizationEnabled(userId))) {
+    throw new Error("AI categorization is off. Turn it on in Settings → Categories to recategorize with AI.");
+  }
   await db
     .update(transactions)
-    .set({ aiClassifiedAt: null, aiCategory: null, aiSubcategory: null, aiConfidence: null })
+    .set({ aiClassifiedAt: null, aiCategory: null, aiSubcategory: null, aiConfidence: null, autoCategorySource: null })
     .where(eq(transactions.userId, userId));
 
   const total: CategorizeReport = {

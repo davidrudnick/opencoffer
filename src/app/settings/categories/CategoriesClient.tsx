@@ -28,7 +28,15 @@ async function call(url: string, method: string, body?: unknown) {
   return { ok: r.ok && json.ok !== false, json };
 }
 
-export function CategoriesClient({ initialTree, initialUsage }: { initialTree: Node[]; initialUsage: Usage[] }) {
+export function CategoriesClient({
+  initialTree,
+  initialUsage,
+  initialAiOn,
+}: {
+  initialTree: Node[];
+  initialUsage: Usage[];
+  initialAiOn: boolean;
+}) {
   const router = useRouter();
   const toast = useToast();
   const confirm = useConfirm();
@@ -36,6 +44,19 @@ export function CategoriesClient({ initialTree, initialUsage }: { initialTree: N
   const [usage, setUsage] = useState(initialUsage);
   const [busy, setBusy] = useState(false);
   const [newCat, setNewCat] = useState({ name: "", kind: "spending" as CategoryKind });
+  const [aiOn, setAiOn] = useState(initialAiOn);
+
+  const toggleAi = async (on: boolean) => {
+    setBusy(true);
+    const { ok } = await call("/api/settings/categories/ai", "PUT", { aiCategorization: on });
+    setBusy(false);
+    if (!ok) {
+      toast.error("Not saved", "Try again.");
+      return;
+    }
+    setAiOn(on);
+    toast.success(on ? "AI categorization on" : "AI categorization off");
+  };
 
   const count = (c: string, s?: string | null) =>
     usage.filter((u) => u.category === c && (s === undefined || u.subcategory === s)).reduce((n, u) => n + u.count, 0);
@@ -105,6 +126,35 @@ export function CategoriesClient({ initialTree, initialUsage }: { initialTree: N
             <li key={k}><span className="font-medium text-on-surface">{KIND_LABELS[k]}:</span> {KIND_HELP[k]}</li>
           ))}
         </ul>
+      </section>
+
+      <section className="card-elevated mfade mfade-1" id="automatic">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="max-w-[70ch]">
+            <h2 className="title-l">Automatic categorization</h2>
+            <p className="body-m mt-1 text-on-surface-variant">
+              {aiOn
+                ? "On: the AI categorizes payees you haven't categorized yet, and copies earlier picks for repeat payees."
+                : "Off: the AI is never used. A new transaction from a payee you've categorized before gets your last category for that payee; anything else waits for you. Payees set to always need review are never filled in."}
+            </p>
+            <p className="body-s mt-2 text-on-surface-variant">
+              Categories the AI assigned earlier stay as unreviewed placeholders until you change them.
+            </p>
+          </div>
+          <label className="flex items-center gap-3" htmlFor="ai-toggle">
+            <span className="body-m">Use AI</span>
+            <input
+              id="ai-toggle"
+              type="checkbox"
+              role="switch"
+              aria-checked={aiOn}
+              checked={aiOn}
+              disabled={busy}
+              onChange={(e) => toggleAi(e.target.checked)}
+              className="h-5 w-5 accent-[hsl(var(--md-primary))]"
+            />
+          </label>
+        </div>
       </section>
 
       {unlisted.length > 0 && (

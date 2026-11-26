@@ -10,6 +10,16 @@ how a transaction counts from that kind (`outflowKindSQL` in
 category in settings, or with the `edit_categories` MCP tool, updates every
 transaction, rule, budget and alert that uses it.
 
+**AI categorization can be turned off** (Settings → Categories, or the
+`set_ai_categorization` MCP tool). Off, the model is never called: rules apply,
+then a new transaction from a payee you've categorized before gets that
+payee's last *manual* category (`auto_category_source = 'payee'`), and anything
+else waits for you. Mark a payee **always review** (the transaction edit
+dialog, or `set_payee_review`) when its category varies, so its new
+transactions never copy a category. Categories the AI assigned earlier stay as
+placeholders (`auto_category_source = 'ai'`); the transactions page can filter
+by status: needs category, AI unreviewed, from your last choice, set by you.
+
 How OpenCoffer assigns a category to each transaction, in priority order:
 
 1. **Manual override** (`override_category`) — set when you recategorize a

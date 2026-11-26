@@ -33,6 +33,12 @@ export const users = pgTable("users", {
    * the AI categorizer prompt. Edited in Settings → Models.
    */
   categorizationRules: text("categorization_rules"),
+  /**
+   * When false, the AI never categorizes: new transactions get the payee's last
+   * manual category (unless the payee is set to always need review), or stay
+   * uncategorized for you to categorize. Toggled in Settings → Categories.
+   */
+  aiCategorization: boolean("ai_categorization").notNull().default(true),
   createdAt: timestamp("created_at", { mode: "date" }).notNull().defaultNow(),
 });
 
@@ -267,6 +273,9 @@ export const transactions = pgTable(
     aiConfidence: numeric("ai_confidence", { precision: 4, scale: 3 }),
     /** When the AI last classified this row. Null = not yet processed. */
     aiClassifiedAt: timestamp("ai_classified_at", { mode: "date" }),
+    /** Who filled ai_category: "ai" (the model, or a copy of an earlier AI pick)
+     *  or "payee" (the payee's last manual category). Null when unset. */
+    autoCategorySource: text("auto_category_source"),
     /** User-set category that overrides both AI and raw. */
     overrideCategory: text("override_category"),
     overrideSubcategory: text("override_subcategory"),
@@ -312,6 +321,23 @@ export const categories = pgTable(
     index("categories_scope_idx").on(t.scopeId),
     unique("categories_scope_parent_name_uq").on(t.scopeId, t.parentId, t.name).nullsNotDistinct(),
   ],
+);
+
+/**
+ * Per-payee settings, keyed by the normalized payee (lowercased merchant, else
+ * description). always_review = never copy this payee's last category onto new
+ * transactions; each one waits for a manual category.
+ */
+export const payeeSettings = pgTable(
+  "payee_settings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    scopeId: text("scope_id").notNull(),
+    payeeKey: text("payee_key").notNull(),
+    alwaysReview: boolean("always_review").notNull().default(false),
+    updatedAt: timestamp("updated_at", { mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("payee_settings_scope_key_idx").on(t.scopeId, t.payeeKey)],
 );
 
 export const categoryRules = pgTable(

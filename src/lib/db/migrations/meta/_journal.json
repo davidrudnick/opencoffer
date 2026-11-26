@@ -78,6 +78,13 @@
       "when": 1795664345062,
       "tag": "0010_category_list",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1795664937036,
+      "tag": "0011_manual_categorization",
+      "breakpoints": true
     }
   ]
 }

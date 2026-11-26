@@ -33,6 +33,9 @@ type Row = {
   overrideCategory: string | null;
   aiSubcategory: string | null;
   overrideSubcategory: string | null;
+  autoCategorySource: string | null;
+  payeeKey: string;
+  alwaysReview: boolean;
   isTransfer: boolean;
   overrideIsTransfer: boolean | null;
   isRecurring: boolean;
@@ -73,6 +76,7 @@ export type Filters = {
   accountId: string;
   category: string;
   subcategory: string;
+  status: string;
   startDate: string;
   endDate: string;
 };
@@ -123,6 +127,7 @@ export function TransactionsClient({
       if (merged.accountId) params.set("accountId", merged.accountId);
       if (merged.category) params.set("category", merged.category);
       if (merged.category && merged.subcategory) params.set("subcategory", merged.subcategory);
+      if (merged.status) params.set("status", merged.status);
       if (merged.startDate) params.set("startDate", merged.startDate);
       if (merged.endDate) params.set("endDate", merged.endDate);
       // Any filter change resets to page 1 unless the caller asked for a page.
@@ -163,7 +168,7 @@ export function TransactionsClient({
   }, [queryFor]);
 
   const hasFilters = Boolean(
-    filters.search || filters.accountId || filters.category || filters.subcategory || filters.startDate || filters.endDate,
+    filters.search || filters.accountId || filters.category || filters.subcategory || filters.status || filters.startDate || filters.endDate,
   );
 
   const toggleRule = async (rule: Rule) => {
@@ -318,6 +323,20 @@ export function TransactionsClient({
               )}
             </select>
           </div>
+          <div className="w-full sm:w-48">
+            <select
+              value={filters.status}
+              onChange={(e) => applyFilters({ status: e.target.value })}
+              aria-label="Filter by how the category was set"
+              className="tf"
+            >
+              <option value="">Any status</option>
+              <option value="needs">Needs category</option>
+              <option value="ai">AI, unreviewed</option>
+              <option value="payee">From your last choice</option>
+              <option value="manual">Set by you</option>
+            </select>
+          </div>
           {filters.category && (categories.find((c) => c.name === filters.category)?.subcategories.length ?? 0) > 0 && (
             <div className="w-full sm:w-52">
               <select
@@ -368,6 +387,7 @@ export function TransactionsClient({
                   accountId: "",
                   category: "",
                   subcategory: "",
+                  status: "",
                   startDate: "",
                   endDate: "",
                 })
@@ -444,7 +464,10 @@ export function TransactionsClient({
                       <div className="body-s text-on-surface-variant">{r.userNotes}</div>
                     )}
                   </Td>
-                  <Td className="text-on-surface-variant">{eff}</Td>
+                  <Td className="text-on-surface-variant">
+                    {categoryStatus(r) === "needs" ? "" : eff}
+                    <StatusBadge row={r} className="ml-2" />
+                  </Td>
                   <Td className="text-on-surface-variant">
                     {r.accountName}
                     {r.accountSource === "manual" && <span className="badge ml-2">Manual</span>}
@@ -832,6 +855,20 @@ function effectiveSubcategory(row: Row) {
   return row.overrideCategory != null ? row.overrideSubcategory : row.aiSubcategory;
 }
 
+/** How the category was set, for the badge and the status filter. */
+function categoryStatus(row: Row): "manual" | "payee" | "ai" | "needs" | "bank" {
+  if (row.overrideCategory != null) return "manual";
+  if (row.aiCategory != null) return row.autoCategorySource === "payee" ? "payee" : "ai";
+  return row.category != null ? "bank" : "needs";
+}
+
+function StatusBadge({ row, className = "" }: { row: Row; className?: string }) {
+  const st = categoryStatus(row);
+  if (st === "manual" || st === "bank") return null;
+  const label = st === "payee" ? "last choice" : st === "ai" ? "AI · unreviewed" : "needs category";
+  return <span className={`badge ${st === "needs" ? "badge-error" : ""} ${className}`}>{label}</span>;
+}
+
 function categoryLabel(row: Row) {
   const sub = effectiveSubcategory(row);
   return sub ? `${effectiveCategory(row)} › ${sub}` : effectiveCategory(row);
@@ -864,7 +901,7 @@ function CategoryPicker({
           onChange={(e) => onChange(e.target.value, "")}
           className="tf"
         >
-          {allowAutomatic ? <option value="">Automatic (AI suggestion)</option> : <option value="">Choose a category</option>}
+          {allowAutomatic ? <option value="">Automatic (not set by you)</option> : <option value="">Choose a category</option>}
           {categories.map((c) => (
             <option key={c.name} value={c.name}>
               {c.name}
@@ -932,7 +969,8 @@ function TransactionCard({
           <div className="body-s font-mono text-on-surface-variant">{formatDate(row.date)}</div>
           <div className="title-m mt-1 truncate text-on-surface">{effectiveMerchant(row)}</div>
           <div className="mt-2 flex flex-wrap gap-1.5">
-            <span className="badge badge-primary">{categoryLabel(row)}</span>
+            {categoryStatus(row) !== "needs" && <span className="badge badge-primary">{categoryLabel(row)}</span>}
+            <StatusBadge row={row} />
             {row.pending && <span className="badge">pending</span>}
             {xfer && <span className="badge">transfer</span>}
             {row.isRecurring && <span className="badge">recurring</span>}
@@ -1095,6 +1133,7 @@ function EditModal({
   const [merch, setMerch] = useState(row.overrideMerchant ?? row.merchant ?? row.name ?? "");
   const [notes, setNotes] = useState(row.userNotes ?? "");
   const [xfer, setXfer] = useState<boolean>(row.overrideIsTransfer ?? row.isTransfer);
+  const [alwaysReview, setAlwaysReview] = useState(row.alwaysReview);
 
   const save = async () => {
     const patch = {
@@ -1113,9 +1152,17 @@ function EditModal({
       toast.error("Not saved", (await r.json().catch(() => null))?.error ?? "Check the category and try again.");
       return;
     }
+    if (alwaysReview !== row.alwaysReview) {
+      await fetch("/api/payees/review", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ payeeKey: row.payeeKey, alwaysReview }),
+      });
+    }
     onSave({
       ...row,
       ...patch,
+      alwaysReview,
     } as Row);
   };
 
@@ -1131,8 +1178,9 @@ function EditModal({
         <div className="grid grid-cols-1 gap-3">
           {!cat && row.aiCategory && (
             <p className="body-s text-on-surface-variant">
-              AI suggestion: {row.aiCategory}
-              {row.aiSubcategory ? ` › ${row.aiSubcategory}` : ""}
+              {row.autoCategorySource === "payee" ? "From your last choice for this payee" : "AI placeholder (unreviewed)"}:{" "}
+              {row.aiCategory}
+              {row.aiSubcategory ? ` › ${row.aiSubcategory}` : ""}. Pick a category to set it yourself.
             </p>
           )}
           <CategoryPicker
@@ -1167,6 +1215,20 @@ function EditModal({
               className="h-5 w-5 accent-[hsl(var(--md-primary))]"
             />
             <span className="body-m">Treat as transfer (exclude from spend/income totals)</span>
+          </label>
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              checked={alwaysReview}
+              onChange={(e) => setAlwaysReview(e.target.checked)}
+              className="mt-0.5 h-5 w-5 accent-[hsl(var(--md-primary))]"
+            />
+            <span>
+              <span className="body-m">Always review this payee</span>
+              <span className="body-s block text-on-surface-variant">
+                New transactions from it won&apos;t copy your last category and will wait for you. For payees like Amazon, Zelle or checks.
+              </span>
+            </span>
           </label>
         </div>
 
