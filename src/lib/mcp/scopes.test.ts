@@ -15,6 +15,7 @@ test("every tool that changes stored data is flagged as mutating", () => {
     "set_transaction_category",
     "bulk_set_category_by_merchant",
     "run_categorization",
+    "import_transactions",
     "set_account_group",
     "set_account_held_for",
     "remember",

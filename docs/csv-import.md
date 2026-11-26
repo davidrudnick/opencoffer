@@ -13,6 +13,14 @@ account, upload the CSV, review the column mapping and 10-row preview, then
 import. The importer sends parsed JSON to the server; the server enforces
 the rules below.
 
+**Or over MCP:** an agent holding a *Read & write* MCP token can call
+`import_transactions` with `{ accountId, rows }`, where each row uses the
+canonical columns below as JSON fields (`amount` as a number). It runs the
+same pipeline and dedupe as the dashboard upload. It also guards against
+double-counting: rows dated on or after the account's first bank-feed
+transaction are held back (reported as `overlapSkipped`, with
+`firstSyncedDate`) unless `allowOverlap: true` is passed.
+
 Import into the account the statement belongs to. If the account doesn't
 exist in OpenCoffer (e.g. a closed card), create a manual account first
 (Settings → Accounts) and import into that.

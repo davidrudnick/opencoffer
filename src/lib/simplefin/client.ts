@@ -170,11 +170,23 @@ export function isTransferTransaction(
     /\bcredit\s?card\s?(payment|pmt)\b/,
     /\bcc\s?(payment|pmt)\b/,
     /\bcard\s?(payment|pmt)\b/,
-    /\bautopay\b/,
+    // Card autopay only: a bare "autopay" also appears on utility bills
+    // ("PEOPLES GAS AUTOPAY"), which are real spending.
+    /\b(card|crd|credit|cc)\b.*\bautopay\b/,
+    /\bautopay\b.*\b(card|crd|credit|cc)\b/,
+    /\b(chase|capital\s?one|citi|discover|amex|american\s?express|barclay(card)?|synchrony|apple\s?card|goldman|bank\s?of\s?america|u\.?s\.?\s?bank)\b.*\bautopay\b/,
     /\bbankamericard\b/,
     /\bamex\s?epayment\b/,
     /\bamerican\s?express.*ach\s?pmt\b/,
     /\bchase\s?epay\b/,
+    // Issuer-specific card-payment debits as they appear on the paying
+    // checking account (seen on Ally ACH descriptions).
+    /\bcredit\s?crd\s?epay\b/, // CHASE CREDIT CRD EPAY
+    /\bcrcardpmt\b/, // CAPITAL ONE CRCARDPMT
+    /\bdiscover\s?e-?payment\b/, // DISCOVER E-PAYMENT
+    /\bciti\s?card\s?online\s?payment\b/, // CITI CARD ONLINE PAYMENT
+    /\bu\.?s\.?\s?bank\s?web\s?pymt\b/, // U.S. BANK WEB PYMT
+    /\bbarclaycard\s?us\s?creditcard\b/, // BARCLAYCARD US CREDITCARD
     /\bcapital\s?one\s?mobile\b/,
     /\bciti\s?autopay\b/,
     /\bcardmember\s?serweb\b/,

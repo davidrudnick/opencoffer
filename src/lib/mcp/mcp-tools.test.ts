@@ -1,5 +1,5 @@
 /**
- * Integration suite for the 40 MCP finance tools + the MCP JSON-RPC server.
+ * Integration suite for the MCP finance tools + the MCP JSON-RPC server.
  *
  * Runs against a dedicated `opencoffer_test` database seeded with a fixture
  * set designed to exercise the semantics the tools document:
@@ -663,6 +663,63 @@ test("mcp tool integration", { skip: !ENABLED ? "run via scripts/test-mcp.mjs" :
     assert.equal(rows.length, 1, "reconnect adopts the existing row, no duplicate account");
     assert.equal(rows[0].id, ra.id, "same account row, so its transactions come back with it");
     assert.equal(rows[0].archivedAt, null, "re-adopted account is active again");
+  });
+
+  await t.test("import_transactions: dedupe, transfer flag, feed-overlap guard, scoping", async () => {
+    // Isolated user so the background snapshot/categorize it kicks off can't
+    // disturb the shared fixtures.
+    const [iu] = await db.insert(s.users).values({ email: "importer@test.local", name: "Importer" }).returning();
+    const [ia] = await db
+      .insert(s.financialAccounts)
+      .values({
+        userId: iu.id,
+        externalAccountId: "import-ext-1",
+        name: "Import Checking (9999)",
+        type: "depository",
+        subtype: "checking",
+        accountGroup: "cash",
+        currentBalance: "100",
+        source: "simplefin",
+      })
+      .returning();
+    // The live feed's history starts 5 days ago.
+    await db.insert(s.transactions).values({
+      accountId: ia.id, userId: iu.id, externalTxId: "feed-1", date: d(5), amount: "-12", name: "FEED ROW",
+    });
+    const day = (n: number) => d(n).toISOString().slice(0, 10);
+    const rows = [
+      { date: day(30), amount: -4.5, name: "STARBUCKS 08882", reference: "s-001" },
+      { date: day(30), amount: -4.5, name: "STARBUCKS 08882", reference: "s-002" },
+      { date: day(20), amount: -800, name: "CAPITAL ONE AUTOPAY PYMT", reference: "s-003" },
+      { date: day(2), amount: -60, name: "ALSO IN FEED", reference: "s-004" },
+    ];
+    type R = { ok: boolean; inserted: number; duplicatesSkipped: number; overlapSkipped: number; firstSyncedDate: string | null; error?: string };
+
+    const first: R = await call("import_transactions", { accountId: ia.id, rows }, iu.id);
+    assert.equal(first.ok, true);
+    assert.equal(first.inserted, 3, "same-day same-amount rows with distinct references both land");
+    assert.equal(first.overlapSkipped, 1, "row dated inside the feed window is held back");
+    assert.equal(first.firstSyncedDate, day(5));
+
+    const again: R = await call("import_transactions", { accountId: ia.id, rows }, iu.id);
+    assert.equal(again.inserted, 0, "re-import is a no-op");
+    assert.equal(again.duplicatesSkipped, 3);
+
+    const forced: R = await call("import_transactions", { accountId: ia.id, rows, allowOverlap: true }, iu.id);
+    assert.equal(forced.inserted, 1, "allowOverlap imports the held-back row");
+
+    const imported = await db.select().from(s.transactions).where(eq(s.transactions.accountId, ia.id));
+    assert.equal(imported.length, 5);
+    assert.equal(imported.find((x) => x.name === "CAPITAL ONE AUTOPAY PYMT")?.isTransfer, true, "card payment flagged as transfer");
+    // The guard keys off feed rows only — imported rows never move the cutoff.
+    const later: R = await call("import_transactions", { accountId: ia.id, rows: [{ date: day(40), amount: -1, name: "OLDER", reference: "s-005" }] }, iu.id);
+    assert.equal(later.firstSyncedDate, day(5));
+
+    const outsider: R = await call("import_transactions", { accountId: ia.id, rows }, u3.id);
+    assert.equal(outsider.ok, false, "cannot import into another household's account");
+
+    const audit = findTool("import_transactions")!.auditArgs!({ accountId: ia.id, rows, allowOverlap: null }) as Record<string, unknown>;
+    assert.deepEqual(audit, { accountId: ia.id, rowCount: 4, firstDate: day(30), lastDate: day(2), allowOverlap: false }, "audit log keeps a summary, not the rows");
   });
 
   await t.test("every registered tool was exercised", () => {

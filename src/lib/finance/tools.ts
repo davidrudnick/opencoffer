@@ -41,9 +41,17 @@ import {
 } from "@/lib/finance/display";
 import { categorizeUncategorized, recategorizeAll } from "@/lib/finance/categorize";
 import { backfillNetWorth } from "@/lib/finance/netWorthBackfill";
+import { snapshotNetWorthForUser } from "@/lib/finance/netWorthSnapshot";
 import { listRealAssetsForUser } from "@/lib/real-assets/data";
 import { isStaleBalance } from "@/lib/finance/accountFreshness";
 import { findRecurringStreams, type Charge, type RecurringAnalysis } from "@/lib/finance/recurring";
+import { importRowSchema, type ImportRow } from "@/lib/finance/importRows";
+import {
+  firstSyncedDate,
+  insertImportRows,
+  loadAccount as loadImportAccount,
+  utcDay,
+} from "@/lib/finance/importTransactions";
 
 export type RecurringMerchant = {
   merchant: string;
@@ -177,6 +185,9 @@ export type FinanceTool<TSchema extends z.ZodTypeAny = z.ZodTypeAny> = {
    * as read-only really is read-only.
    */
   mutates?: boolean;
+  /** What the MCP audit log records for a call. Defaults to the full arguments;
+   *  bulk tools override it so the log keeps a summary, not every row. */
+  auditArgs?: (args: z.infer<TSchema>) => unknown;
   execute: (args: z.infer<TSchema>, ctx: { userId: string }) => Promise<unknown>;
 };
 
@@ -1796,6 +1807,67 @@ const runCategorization: FinanceTool = {
   },
 };
 
+/* ------------------------------ transaction import (write tool) ------------------------------ */
+
+type ImportArgs = { accountId: string; rows: ImportRow[]; allowOverlap?: boolean | null };
+
+const importTransactions: FinanceTool = {
+  name: "import_transactions",
+  mutates: true,
+  description:
+    "Write tool: backfill historical transactions (e.g. parsed from bank/card statements) into one account — the same pipeline as Dashboard → Transactions → Import, so re-sending the same rows is a no-op. Amounts are SIGNED: money out negative, money in positive (on a credit card a payment is positive). Give every row a stable `reference` (statement ref # or a deterministic sequence) so identical same-day charges stay distinct. Card payments / transfers should be included; they are flagged as transfers automatically. Up to 5000 rows per call. Guard: imported rows cannot be matched against rows the live bank feed delivered, so by default rows dated on or after the account's first feed-synced transaction (`firstSyncedDate` in the result) are NOT imported and are reported as `overlapSkipped` — trim the backfill to end before that date. Set allowOverlap=true only if the user confirms those rows are missing from the feed.",
+  schema: z
+    .object({
+      accountId: z.string().uuid(),
+      rows: z.array(importRowSchema).min(1).max(5000),
+      allowOverlap: z.boolean().nullish(),
+    })
+    .strict(),
+  auditArgs: ({ accountId, rows, allowOverlap }: ImportArgs) => ({
+    accountId,
+    rowCount: rows.length,
+    firstDate: rows.reduce((m, r) => (r.date < m ? r.date : m), rows[0].date),
+    lastDate: rows.reduce((m, r) => (r.date > m ? r.date : m), rows[0].date),
+    allowOverlap: allowOverlap ?? false,
+  }),
+  execute: async ({ accountId, rows, allowOverlap }: ImportArgs, { userId }) => {
+    const ids = await householdUserIds(userId);
+    const account = await loadImportAccount(accountId);
+    if (!account || !ids.includes(account.userId)) return { ok: false, error: "account not found" };
+
+    const first = await firstSyncedDate(account.id);
+    const cutoff = first ? utcDay(first) : null;
+    const overlapping = cutoff && !allowOverlap ? rows.filter((r) => utcDay(new Date(r.date)) >= cutoff) : [];
+    const toInsert = overlapping.length ? rows.filter((r) => !overlapping.includes(r)) : rows;
+
+    const { inserted, skipped } = toInsert.length
+      ? await insertImportRows(account, toInsert)
+      : { inserted: 0, skipped: 0 };
+
+    if (inserted > 0) {
+      // Same follow-ups as the dashboard import: refresh net worth and
+      // categorize the new rows in the background.
+      void snapshotNetWorthForUser(account.userId).catch((e) =>
+        console.error("[import_transactions] snapshot failed:", e),
+      );
+      void categorizeUncategorized(account.userId).catch((e) =>
+        console.error("[import_transactions] categorize failed:", e),
+      );
+    }
+
+    return {
+      ok: true,
+      accountId: account.id,
+      received: rows.length,
+      inserted,
+      duplicatesSkipped: skipped,
+      overlapSkipped: overlapping.length,
+      firstSyncedDate: cutoff,
+      overlapSample: overlapping.slice(0, 10).map((r) => ({ date: r.date, amount: r.amount, name: r.name })),
+    };
+  },
+};
+
 const getInsights: FinanceTool = {
   name: "get_insights",
   description:
@@ -2096,6 +2168,7 @@ export const financeTools: FinanceTool[] = [
   setTransactionCategory,
   bulkSetCategoryByMerchant,
   runCategorization,
+  importTransactions,
   listCategories,
   getInsights,
   setAccountGroup,

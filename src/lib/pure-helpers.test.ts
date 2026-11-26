@@ -105,6 +105,20 @@ test("simplefin: isTransferTransaction heuristic", async () => {
   assert.equal(isTransferTransaction(tx({ description: "Payment Thank You - Web" }), "depository"), true);
   assert.equal(isTransferTransaction(tx({ description: "CHASE CREDIT CRD AUTOPAY" }), "depository"), true);
   assert.equal(isTransferTransaction(tx({ description: "Online payment to CRD 9999" }), "depository"), true);
+  for (const d of [
+    "CHASE CREDIT CRD EPAY~ Future Amount: 7721.03 ~ Tran: ACHDW",
+    "CAPITAL ONE CRCARDPMT",
+    "DISCOVER E-PAYMENT",
+    "CITI CARD ONLINE PAYMENT",
+    "U.S. BANK WEB PYMT~ Future Amount: 519.38 ~ Tran: ACHDW",
+    "BARCLAYCARD US CREDITCARD",
+  ]) {
+    assert.equal(isTransferTransaction(tx({ description: d }), "depository"), true, `card payment: ${d}`);
+  }
+  assert.equal(isTransferTransaction(tx({ description: "AUTOPAY TO CHASE CARD" }), "depository"), true);
+  assert.equal(isTransferTransaction(tx({ description: "PEOPLES GAS AUTOPAY~ Future Amount: 220.98" }), "depository"), false, "utility autopay is spending");
+  assert.equal(isTransferTransaction(tx({ description: "VERIZON WIRELESS PAYMENTS" }), "depository"), false, "utility bill is spending");
+  assert.equal(isTransferTransaction(tx({ description: "STANDARD INS CO PAYMENT" }), "depository"), false, "insurance premium is spending");
   assert.equal(isTransferTransaction(tx({ description: "Zelle payment to Jing Le for rent" }), "depository"), false, "P2P rent payment is real spending");
   assert.equal(isTransferTransaction(tx({ description: "WHOLE FOODS 123" }), "credit"), false, "card purchase is not a transfer");
   assert.equal(isTransferTransaction(tx({ amount: "3000", description: "ACME PAYROLL" }), "depository"), false, "payroll is income");

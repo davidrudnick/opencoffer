@@ -81,6 +81,20 @@ function zodToJsonSchema(s: z.ZodTypeAny): Record<string, unknown> {
       return zodToJsonSchema(
         (s as unknown as z.ZodDefault<z.ZodTypeAny>).removeDefault(),
       );
+    case "ZodEffects":
+      // .refine()/.transform(): advertise the underlying input type.
+      return zodToJsonSchema((s as unknown as z.ZodEffects<z.ZodTypeAny>).innerType());
+    case "ZodArray": {
+      const arr = s as unknown as z.ZodArray<z.ZodTypeAny> & {
+        _def: { minLength: { value: number } | null; maxLength: { value: number } | null };
+      };
+      return {
+        type: "array",
+        items: zodToJsonSchema(arr.element),
+        ...(arr._def.minLength ? { minItems: arr._def.minLength.value } : {}),
+        ...(arr._def.maxLength ? { maxItems: arr._def.maxLength.value } : {}),
+      };
+    }
     case "ZodObject": {
       const shape = (s as unknown as z.ZodObject<z.ZodRawShape>).shape;
       const props: Record<string, unknown> = {};
@@ -157,7 +171,7 @@ export async function handleMcpRequest(
         instructions:
           "OpenCoffer MCP server: query the user's connected financial accounts, transactions, holdings, recurring streams, and net worth. Every tool is scoped to the bearer-token's owner (and their household, where data is shared). " +
           (canWrite
-            ? "This token also carries the 'write' scope: it may edit transaction categories, account groups, and assistant memories."
+            ? "This token also carries the 'write' scope: it may edit transaction categories, account groups, and assistant memories, and import historical transactions."
             : "This token is read-only — tools that would modify stored data are not exposed."),
       });
 
@@ -199,7 +213,7 @@ export async function handleMcpRequest(
           kind: "mcp.tool",
           actor: `mcp:${ctx.tokenPrefix}`,
           target: name,
-          meta: { args: parsed.data },
+          meta: { args: tool.auditArgs ? tool.auditArgs(parsed.data) : parsed.data },
         });
         // Spec: structuredContent must be a JSON object. Many tools return
         // arrays — strict clients (e.g. the Python MCP SDK) reject the whole

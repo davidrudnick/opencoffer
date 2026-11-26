@@ -102,6 +102,7 @@ hermes "Summarise my last month of spending and flag anything unusual."`;
     ["set_transaction_category", "override the category on one transaction"],
     ["bulk_set_category_by_merchant", "override every transaction for a merchant"],
     ["run_categorization", "kick off an AI categorization pass"],
+    ["import_transactions", "backfill historical transactions into an account"],
     ["set_account_group", "reclassify an account (cash, brokerage, …)"],
     ["remember / forget", "write or delete assistant long-term memories"],
   ];

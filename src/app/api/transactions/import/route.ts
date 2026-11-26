@@ -3,9 +3,10 @@ import { revalidatePath } from "next/cache";
 import { and, eq } from "drizzle-orm";
 import { auth } from "@/auth";
 import { db } from "@/lib/db/client";
-import { financialAccounts, transactions } from "@/lib/db/schema";
+import { financialAccounts } from "@/lib/db/schema";
 import { snapshotNetWorthForUser } from "@/lib/finance/netWorthSnapshot";
-import { deriveImportIsTransfer, externalId, importSchema } from "@/lib/finance/importRows";
+import { importSchema } from "@/lib/finance/importRows";
+import { insertImportRows } from "@/lib/finance/importTransactions";
 
 function revalidateTransactionPaths() {
   revalidatePath("/dashboard");
@@ -32,33 +33,10 @@ export async function POST(req: Request) {
 
   if (!account) return NextResponse.json({ error: "account not found" }, { status: 404 });
 
-  let inserted = 0;
-  for (const row of parsed.data.rows) {
-    const result = await db
-      .insert(transactions)
-      .values({
-        accountId: account.id,
-        userId: session.user.id,
-        externalTxId: externalId(row),
-        date: new Date(row.date),
-        amount: String(row.amount),
-        isoCurrencyCode: account.currency ?? "USD",
-        name: row.name.trim(),
-        merchantName: row.merchant?.trim() || null,
-        category: row.category?.trim() || null,
-        subcategory: row.subcategory?.trim() || null,
-        memo: row.memo?.trim() || null,
-        // Same deterministic heuristic the SimpleFIN sync applies at ingest,
-        // so backfilled CC payments/autopay rows are transfers immediately.
-        isTransfer: deriveImportIsTransfer(row, account.type),
-        pending: false,
-      })
-      .onConflictDoNothing({
-        target: [transactions.accountId, transactions.externalTxId],
-      })
-      .returning({ id: transactions.id });
-    if (result.length > 0) inserted++;
-  }
+  const { inserted } = await insertImportRows(
+    { id: account.id, userId: session.user.id, currency: account.currency, type: account.type },
+    parsed.data.rows,
+  );
 
   revalidateTransactionPaths();
   void snapshotNetWorthForUser(session.user.id).catch((error) => {
