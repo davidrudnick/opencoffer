@@ -5,17 +5,15 @@ import { and, eq } from "drizzle-orm";
 import { auth } from "@/auth";
 import { db } from "@/lib/db/client";
 import { categoryRules } from "@/lib/db/schema";
-import { CATEGORIES } from "@/lib/finance/categorize";
+import { getTaxonomy, resolveCategory } from "@/lib/finance/taxonomy";
 import { applyCategoryRules } from "@/lib/finance/rules";
-
-const categoryValues = [CATEGORIES[0], ...CATEGORIES.slice(1)] as [string, ...string[]];
 
 const patch = z.object({
   enabled: z.boolean().optional(),
   field: z.enum(["merchant", "name"]).optional(),
   matchType: z.enum(["contains", "equals"]).optional(),
   pattern: z.string().trim().min(1).max(200).optional(),
-  category: z.enum(categoryValues).optional(),
+  category: z.string().trim().min(1).max(64).optional(),
   subcategory: z.string().trim().max(64).nullable().optional(),
   applyRetroactively: z.boolean().optional(),
 });
@@ -48,6 +46,20 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
   if (!parsed.success) return NextResponse.json({ error: "bad request" }, { status: 400 });
 
   const { applyRetroactively, ...values } = parsed.data;
+  if (values.category !== undefined || values.subcategory !== undefined) {
+    const [existing] = await db
+      .select({ category: categoryRules.category, subcategory: categoryRules.subcategory })
+      .from(categoryRules)
+      .where(and(eq(categoryRules.userId, session.user.id), eq(categoryRules.id, id)));
+    if (!existing) return NextResponse.json({ error: "not found" }, { status: 404 });
+    // A new category without a subcategory clears the old subcategory, which belonged to the old category.
+    const cat = values.category ?? existing.category;
+    const sub = values.subcategory !== undefined ? values.subcategory : values.category ? null : existing.subcategory;
+    const resolved = resolveCategory(await getTaxonomy(session.user.id), cat, sub);
+    if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: 400 });
+    values.category = resolved.category;
+    values.subcategory = resolved.subcategory;
+  }
   const [row] = await db
     .update(categoryRules)
     .set(values)

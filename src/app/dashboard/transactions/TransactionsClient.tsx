@@ -65,19 +65,14 @@ type AccountOption = {
   currency: string | null;
 };
 
-const CATEGORIES = [
-  "Food & Dining", "Groceries", "Coffee & Cafes", "Transportation", "Gas", "Travel",
-  "Shopping", "Entertainment", "Subscriptions", "Bills & Utilities", "Phone & Internet",
-  "Healthcare", "Insurance", "Education", "Personal Care", "Home & Maintenance",
-  "Rent & Mortgage", "Taxes", "Charity & Gifts", "Cash & ATM", "Fees",
-  "Investments", "Retirement Contributions",
-  "Income — Salary", "Income — Dividend", "Income — Refund", "Income — Other",
-  "Transfer", "Other",
-];
+/** The household's category list as the page needs it: names and subcategories. */
+export type CategoryOption = { name: string; kind: string; subcategories: string[] };
+
 export type Filters = {
   search: string;
   accountId: string;
   category: string;
+  subcategory: string;
   startDate: string;
   endDate: string;
 };
@@ -88,6 +83,7 @@ export function TransactionsClient({
   rows,
   initialRules,
   accounts,
+  categories,
   filters,
   page,
   pageCount,
@@ -96,6 +92,7 @@ export function TransactionsClient({
   rows: Row[];
   initialRules: Rule[];
   accounts: AccountOption[];
+  categories: CategoryOption[];
   filters: Filters;
   page: number;
   pageCount: number;
@@ -125,6 +122,7 @@ export function TransactionsClient({
       if (merged.search.trim()) params.set("q", merged.search.trim());
       if (merged.accountId) params.set("accountId", merged.accountId);
       if (merged.category) params.set("category", merged.category);
+      if (merged.category && merged.subcategory) params.set("subcategory", merged.subcategory);
       if (merged.startDate) params.set("startDate", merged.startDate);
       if (merged.endDate) params.set("endDate", merged.endDate);
       // Any filter change resets to page 1 unless the caller asked for a page.
@@ -165,7 +163,7 @@ export function TransactionsClient({
   }, [queryFor]);
 
   const hasFilters = Boolean(
-    filters.search || filters.accountId || filters.category || filters.startDate || filters.endDate,
+    filters.search || filters.accountId || filters.category || filters.subcategory || filters.startDate || filters.endDate,
   );
 
   const toggleRule = async (rule: Rule) => {
@@ -229,7 +227,7 @@ export function TransactionsClient({
                     </div>
                     <div className="body-s mt-1 text-on-surface-variant">
                       {rule.category}
-                      {rule.subcategory ? ` / ${rule.subcategory}` : ""} · applied {rule.appliedCount}
+                      {rule.subcategory ? ` › ${rule.subcategory}` : ""} · applied {rule.appliedCount}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
@@ -305,18 +303,40 @@ export function TransactionsClient({
           <div className="w-full sm:w-52">
             <select
               value={filters.category}
-              onChange={(e) => applyFilters({ category: e.target.value })}
+              onChange={(e) => applyFilters({ category: e.target.value, subcategory: "" })}
               aria-label="Filter by category"
               className="tf"
             >
               <option value="">All categories</option>
-              {CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
+              {categories.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name}
                 </option>
               ))}
+              {filters.category && !categories.some((c) => c.name === filters.category) && (
+                <option value={filters.category}>{filters.category}</option>
+              )}
             </select>
           </div>
+          {filters.category && (categories.find((c) => c.name === filters.category)?.subcategories.length ?? 0) > 0 && (
+            <div className="w-full sm:w-52">
+              <select
+                value={filters.subcategory}
+                onChange={(e) => applyFilters({ subcategory: e.target.value })}
+                aria-label="Filter by subcategory"
+                className="tf"
+              >
+                <option value="">All of {filters.category}</option>
+                {categories
+                  .find((c) => c.name === filters.category)!
+                  .subcategories.map((sc) => (
+                    <option key={sc} value={sc}>
+                      {sc}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
           <label className="flex flex-1 items-center gap-2 sm:flex-none">
             <span className="body-s shrink-0 text-on-surface-variant">From</span>
             <span className="block w-full sm:w-[10.5rem]">
@@ -347,6 +367,7 @@ export function TransactionsClient({
                   search: "",
                   accountId: "",
                   category: "",
+                  subcategory: "",
                   startDate: "",
                   endDate: "",
                 })
@@ -407,7 +428,7 @@ export function TransactionsClient({
           </Thead>
           <tbody>
             {items.map((r) => {
-              const eff = effectiveCategory(r);
+              const eff = categoryLabel(r);
               const merch = effectiveMerchant(r);
               const xfer = effectiveTransfer(r);
               const amt = r.amount;
@@ -498,6 +519,7 @@ export function TransactionsClient({
       {editing && (
         <EditModal
           row={editing}
+          categories={categories}
           onClose={() => setEditing(null)}
           onSave={(updated) => {
             setItems((xs) => xs.map((x) => (x.id === updated.id ? updated : x)));
@@ -508,6 +530,7 @@ export function TransactionsClient({
       {ruleSource && (
         <RuleModal
           row={ruleSource}
+          categories={categories}
           onClose={() => setRuleSource(null)}
           onSave={(rule, affected) => {
             setRules((rs) => [rule, ...rs]);
@@ -804,6 +827,73 @@ function effectiveCategory(row: Row) {
   return row.overrideCategory ?? row.aiCategory ?? row.category ?? "—";
 }
 
+/** The subcategory that goes with the effective category (a manual category brings its own). */
+function effectiveSubcategory(row: Row) {
+  return row.overrideCategory != null ? row.overrideSubcategory : row.aiSubcategory;
+}
+
+function categoryLabel(row: Row) {
+  const sub = effectiveSubcategory(row);
+  return sub ? `${effectiveCategory(row)} › ${sub}` : effectiveCategory(row);
+}
+
+/** Category and subcategory dropdowns; the subcategory list follows the category. */
+function CategoryPicker({
+  categories,
+  category,
+  subcategory,
+  onChange,
+  allowAutomatic,
+  idPrefix,
+}: {
+  categories: CategoryOption[];
+  category: string;
+  subcategory: string;
+  onChange: (category: string, subcategory: string) => void;
+  allowAutomatic?: boolean;
+  idPrefix: string;
+}) {
+  const current = categories.find((c) => c.name === category);
+  return (
+    <>
+      <label className="block" htmlFor={`${idPrefix}-cat`}>
+        <span className="eyebrow">Category</span>
+        <select
+          id={`${idPrefix}-cat`}
+          value={category}
+          onChange={(e) => onChange(e.target.value, "")}
+          className="tf"
+        >
+          {allowAutomatic ? <option value="">Automatic (AI suggestion)</option> : <option value="">Choose a category</option>}
+          {categories.map((c) => (
+            <option key={c.name} value={c.name}>
+              {c.name}
+            </option>
+          ))}
+          {category && !current && <option value={category}>{category} (not on the list)</option>}
+        </select>
+      </label>
+      <label className="block" htmlFor={`${idPrefix}-sub`}>
+        <span className="eyebrow">Subcategory</span>
+        <select
+          id={`${idPrefix}-sub`}
+          value={subcategory}
+          onChange={(e) => onChange(category, e.target.value)}
+          disabled={!current || current.subcategories.length === 0}
+          className="tf"
+        >
+          <option value="">None</option>
+          {current?.subcategories.map((sc) => (
+            <option key={sc} value={sc}>
+              {sc}
+            </option>
+          ))}
+        </select>
+      </label>
+    </>
+  );
+}
+
 function effectiveMerchant(row: Row) {
   return row.overrideMerchant ?? row.merchant ?? row.name;
 }
@@ -842,7 +932,7 @@ function TransactionCard({
           <div className="body-s font-mono text-on-surface-variant">{formatDate(row.date)}</div>
           <div className="title-m mt-1 truncate text-on-surface">{effectiveMerchant(row)}</div>
           <div className="mt-2 flex flex-wrap gap-1.5">
-            <span className="badge badge-primary">{effectiveCategory(row)}</span>
+            <span className="badge badge-primary">{categoryLabel(row)}</span>
             {row.pending && <span className="badge">pending</span>}
             {xfer && <span className="badge">transfer</span>}
             {row.isRecurring && <span className="badge">recurring</span>}
@@ -878,10 +968,12 @@ function TransactionCard({
 
 function RuleModal({
   row,
+  categories,
   onClose,
   onSave,
 }: {
   row: Row;
+  categories: CategoryOption[];
   onClose: () => void;
   onSave: (rule: Rule, affected: number) => void;
 }) {
@@ -890,8 +982,10 @@ function RuleModal({
   const [field, setField] = useState<"merchant" | "name">(preferredMerchant ? "merchant" : "name");
   const [matchType, setMatchType] = useState<"contains" | "equals">("contains");
   const [pattern, setPattern] = useState(preferredMerchant ?? row.name);
-  const [category, setCategory] = useState(row.overrideCategory ?? row.aiCategory ?? row.category ?? "Other");
-  const [subcategory, setSubcategory] = useState(row.overrideSubcategory ?? row.aiSubcategory ?? "");
+  const [category, setCategory] = useState(
+    categories.some((c) => c.name === effectiveCategory(row)) ? effectiveCategory(row) : "",
+  );
+  const [subcategory, setSubcategory] = useState(category ? effectiveSubcategory(row) ?? "" : "");
   const [applyRetroactively, setApplyRetroactively] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -950,22 +1044,16 @@ function RuleModal({
             <span className="eyebrow">Pattern</span>
             <input value={pattern} onChange={(e) => setPattern(e.target.value)} className="tf" />
           </label>
-          <label className="block">
-            <span className="eyebrow">Category</span>
-            <input
-              list="rule-cats"
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              className="tf"
-            />
-            <datalist id="rule-cats">
-              {CATEGORIES.map((c) => <option key={c} value={c} />)}
-            </datalist>
-          </label>
-          <label className="block">
-            <span className="eyebrow">Subcategory</span>
-            <input value={subcategory} onChange={(e) => setSubcategory(e.target.value)} className="tf" />
-          </label>
+          <CategoryPicker
+            idPrefix="rule"
+            categories={categories}
+            category={category}
+            subcategory={subcategory}
+            onChange={(c, sc) => {
+              setCategory(c);
+              setSubcategory(sc);
+            }}
+          />
           <label className="flex items-center gap-2 sm:col-span-2">
             <input
               type="checkbox"
@@ -979,7 +1067,7 @@ function RuleModal({
 
         <div className="flex justify-end gap-2 pt-2">
           <button onClick={onClose} className="btn btn-text">Cancel</button>
-          <button onClick={save} disabled={saving || pattern.trim().length === 0} className="btn btn-filled">
+          <button onClick={save} disabled={saving || pattern.trim().length === 0 || !category} className="btn btn-filled">
             <Plus size={16} strokeWidth={2} />
             {saving ? "Saving…" : "Create rule"}
           </button>
@@ -991,15 +1079,19 @@ function RuleModal({
 
 function EditModal({
   row,
+  categories,
   onClose,
   onSave,
 }: {
   row: Row;
+  categories: CategoryOption[];
   onClose: () => void;
   onSave: (r: Row) => void;
 }) {
-  const [cat, setCat] = useState(row.overrideCategory ?? row.aiCategory ?? row.category ?? "");
-  const [sub, setSub] = useState(row.overrideSubcategory ?? row.aiSubcategory ?? "");
+  // Empty category = no manual choice: the AI's category and subcategory apply.
+  const [cat, setCat] = useState(row.overrideCategory ?? "");
+  const [sub, setSub] = useState(row.overrideCategory != null ? row.overrideSubcategory ?? "" : "");
+  const toast = useToast();
   const [merch, setMerch] = useState(row.overrideMerchant ?? row.merchant ?? row.name ?? "");
   const [notes, setNotes] = useState(row.userNotes ?? "");
   const [xfer, setXfer] = useState<boolean>(row.overrideIsTransfer ?? row.isTransfer);
@@ -1017,7 +1109,10 @@ function EditModal({
       headers: { "content-type": "application/json" },
       body: JSON.stringify(patch),
     });
-    if (!r.ok) return;
+    if (!r.ok) {
+      toast.error("Not saved", (await r.json().catch(() => null))?.error ?? "Check the category and try again.");
+      return;
+    }
     onSave({
       ...row,
       ...patch,
@@ -1034,22 +1129,23 @@ function EditModal({
         <div className="body-s text-on-surface-variant">{row.name}</div>
 
         <div className="grid grid-cols-1 gap-3">
-          <label className="block">
-            <span className="eyebrow">Category</span>
-            <input
-              list="cats"
-              value={cat}
-              onChange={(e) => setCat(e.target.value)}
-              className="tf"
-            />
-            <datalist id="cats">
-              {CATEGORIES.map((c) => <option key={c} value={c} />)}
-            </datalist>
-          </label>
-          <label className="block">
-            <span className="eyebrow">Subcategory</span>
-            <input value={sub} onChange={(e) => setSub(e.target.value)} className="tf" />
-          </label>
+          {!cat && row.aiCategory && (
+            <p className="body-s text-on-surface-variant">
+              AI suggestion: {row.aiCategory}
+              {row.aiSubcategory ? ` › ${row.aiSubcategory}` : ""}
+            </p>
+          )}
+          <CategoryPicker
+            idPrefix="edit"
+            allowAutomatic
+            categories={categories}
+            category={cat}
+            subcategory={sub}
+            onChange={(c, sc) => {
+              setCat(c);
+              setSub(sc);
+            }}
+          />
           <label className="block">
             <span className="eyebrow">Merchant</span>
             <input value={merch} onChange={(e) => setMerch(e.target.value)} className="tf" />

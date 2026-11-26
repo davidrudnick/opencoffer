@@ -5,16 +5,14 @@ import { and, desc, eq } from "drizzle-orm";
 import { auth } from "@/auth";
 import { db } from "@/lib/db/client";
 import { categoryRules } from "@/lib/db/schema";
-import { CATEGORIES } from "@/lib/finance/categorize";
+import { getTaxonomy, resolveCategory } from "@/lib/finance/taxonomy";
 import { applyCategoryRules } from "@/lib/finance/rules";
-
-const categoryValues = [CATEGORIES[0], ...CATEGORIES.slice(1)] as [string, ...string[]];
 
 const body = z.object({
   field: z.enum(["merchant", "name"]),
   matchType: z.enum(["contains", "equals"]),
   pattern: z.string().trim().min(1).max(200),
-  category: z.enum(categoryValues),
+  category: z.string().trim().min(1).max(64),
   subcategory: z.string().trim().max(64).nullable().optional(),
   enabled: z.boolean().optional(),
   applyRetroactively: z.boolean().default(true),
@@ -56,6 +54,8 @@ export async function POST(req: Request) {
   if (!session?.user?.id) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const parsed = body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.message }, { status: 400 });
+  const resolved = resolveCategory(await getTaxonomy(session.user.id), parsed.data.category, parsed.data.subcategory);
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: 400 });
 
   const [row] = await db
     .insert(categoryRules)
@@ -64,8 +64,8 @@ export async function POST(req: Request) {
       field: parsed.data.field,
       matchType: parsed.data.matchType,
       pattern: parsed.data.pattern,
-      category: parsed.data.category,
-      subcategory: parsed.data.subcategory || null,
+      category: resolved.category,
+      subcategory: resolved.subcategory,
       enabled: parsed.data.enabled ?? true,
     })
     .returning();

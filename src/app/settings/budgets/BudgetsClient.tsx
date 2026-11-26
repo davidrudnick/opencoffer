@@ -7,23 +7,7 @@ import { Plus, Trash2 } from "lucide-react";
 
 type Budget = { id: string; category: string; monthlyAmount: number };
 
-const COMMON = [
-  "Food & Dining",
-  "Groceries",
-  "Subscriptions",
-  "Phone & Internet",
-  "Bills & Utilities",
-  "Insurance",
-  "Transportation",
-  "Travel",
-  "Entertainment",
-  "Personal Care",
-  "Shopping",
-  "Rent & Mortgage",
-  "Healthcare",
-];
-
-export function BudgetsClient({ initial }: { initial: Budget[] }) {
+export function BudgetsClient({ initial, categories }: { initial: Budget[]; categories: string[] }) {
   const router = useRouter();
   const [rows, setRows] = useState(initial);
   const [form, setForm] = useState({ category: "", monthlyAmount: 0 });
@@ -100,18 +84,19 @@ export function BudgetsClient({ initial }: { initial: Budget[] }) {
       <section className="card-elevated mfade mfade-2">
         <h2 className="title-l">Add or update</h2>
         <form onSubmit={save} className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-[1fr_180px_auto]">
-          <input
-            list="cat-presets"
+          <select
             value={form.category}
             onChange={(e) => setForm({ ...form, category: e.target.value })}
-            placeholder="Category"
+            aria-label="Category"
             className="tf"
-          />
-          <datalist id="cat-presets">
-            {COMMON.map((c) => (
-              <option key={c} value={c} />
+          >
+            <option value="">Choose a category</option>
+            {categories.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
             ))}
-          </datalist>
+          </select>
           <input
             type="number"
             min={1}

@@ -3,7 +3,7 @@ import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { auth } from "@/auth";
 import { db } from "@/lib/db/client";
 import { transactions, financialAccounts } from "@/lib/db/schema";
-import { effectiveCategorySQL } from "@/lib/finance/tools";
+import { effectiveCategorySQL, effectiveSubcategorySQL } from "@/lib/finance/tools";
 import { householdUserIds } from "@/lib/household";
 
 /**
@@ -34,7 +34,7 @@ export async function GET(req: Request) {
       name: transactions.name,
       merchant: transactions.merchantName,
       category: effectiveCategory,
-      subcategory: sql<string>`coalesce(${transactions.overrideSubcategory}, ${transactions.aiSubcategory})`,
+      subcategory: effectiveSubcategorySQL(),
     })
     .from(transactions)
     .leftJoin(financialAccounts, eq(financialAccounts.id, transactions.accountId))
@@ -43,8 +43,10 @@ export async function GET(req: Request) {
         inArray(transactions.userId, ids),
         gte(transactions.date, start),
         lte(transactions.date, end),
-        sql`${effectiveCategory} IN
-            ('Income — Dividend','Income — Refund','Taxes','Investments','Charity & Gifts','Retirement Contributions','Healthcare','Education')`,
+        // Tax-relevant categories on the two-level list, plus the older flat names.
+        sql`(${effectiveCategory} IN ('Taxes','Saving & investing','Giving','Health','Kids',
+              'Income — Dividend','Income — Refund','Investments','Charity & Gifts','Retirement Contributions','Healthcare','Education')
+            OR (${effectiveCategory} = 'Income' AND ${effectiveSubcategorySQL()} IN ('Interest & dividends','Refunds & reimbursements')))`,
       ),
     )
     .orderBy(desc(transactions.date));

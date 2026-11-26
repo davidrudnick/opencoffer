@@ -5,6 +5,7 @@ import { and, eq } from "drizzle-orm";
 import { auth } from "@/auth";
 import { db } from "@/lib/db/client";
 import { transactions } from "@/lib/db/schema";
+import { getTaxonomy, resolveCategory } from "@/lib/finance/taxonomy";
 
 const patch = z.object({
   overrideCategory: z.string().max(64).nullable().optional(),
@@ -33,9 +34,26 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
   if (!session?.user?.id) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const parsed = patch.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "bad request" }, { status: 400 });
+  const values = { ...parsed.data };
+  if (values.overrideCategory === null) {
+    // Clearing the manual category falls back to the AI's category and subcategory.
+    values.overrideSubcategory = null;
+  } else if (values.overrideCategory !== undefined || values.overrideSubcategory !== undefined) {
+    const [current] = await db
+      .select({ overrideCategory: transactions.overrideCategory, aiCategory: transactions.aiCategory, category: transactions.category })
+      .from(transactions)
+      .where(and(eq(transactions.id, id), eq(transactions.userId, session.user.id)));
+    if (!current) return NextResponse.json({ error: "not found" }, { status: 404 });
+    const cat = values.overrideCategory ?? current.overrideCategory ?? current.aiCategory ?? current.category;
+    if (!cat) return NextResponse.json({ error: "Pick a category before a subcategory." }, { status: 400 });
+    const resolved = resolveCategory(await getTaxonomy(session.user.id), cat, values.overrideSubcategory ?? null);
+    if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: 400 });
+    values.overrideCategory = resolved.category;
+    values.overrideSubcategory = resolved.subcategory;
+  }
   await db
     .update(transactions)
-    .set(parsed.data)
+    .set(values)
     .where(and(eq(transactions.id, id), eq(transactions.userId, session.user.id)));
   revalidateFinancePaths();
   return NextResponse.json({ ok: true });

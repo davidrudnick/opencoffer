@@ -1,5 +1,15 @@
 # Transaction categorization
 
+Every transaction gets a **category** and, where one fits, a **subcategory**
+from the household's two-level list (Settings → Categories, stored in the
+`categories` table and seeded from `DEFAULT_TAXONOMY` in
+`src/lib/finance/categoryDefaults.ts`). Each top-level category has a kind —
+spending, saving, income or transfer (not counted) — and every total decides
+how a transaction counts from that kind (`outflowKindSQL` in
+`src/lib/finance/tools.ts`), never from the name. Renaming or merging a
+category in settings, or with the `edit_categories` MCP tool, updates every
+transaction, rule, budget and alert that uses it.
+
 How OpenCoffer assigns a category to each transaction, in priority order:
 
 1. **Manual override** (`override_category`) — set when you recategorize a

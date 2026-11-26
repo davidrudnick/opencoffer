@@ -13,6 +13,7 @@ import {
   Landmark,
   Gem,
   Receipt,
+  Tags,
 } from "lucide-react";
 
 export type NavItem = {
@@ -37,6 +38,7 @@ export const WORKSPACE_NAV: NavItem[] = [
 export const SETTINGS_NAV: NavItem[] = [
   { href: "/settings/connections", label: "Connections", Icon: Plug },
   { href: "/settings/accounts", label: "Accounts", Icon: Landmark },
+  { href: "/settings/categories", label: "Categories", Icon: Tags },
   { href: "/settings/budgets", label: "Budgets", Icon: Wallet },
   { href: "/settings/household", label: "Household", Icon: Users },
   { href: "/settings/notifications", label: "Notifications", Icon: Bell },

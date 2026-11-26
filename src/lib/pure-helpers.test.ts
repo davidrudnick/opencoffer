@@ -85,17 +85,45 @@ test("rules: matchesCategoryRule semantics", async () => {
 
 test("categorize: parseVerdicts robustness", async () => {
   const { parseVerdicts } = await import("@/lib/finance/categorize");
-  const good = [{ id: "a", category: "Groceries", subcategory: "whole foods", is_transfer: false, is_recurring: false, recurrence_cadence: null, confidence: 0.9 }];
+  const good = [{ id: "a", category: "Food", subcategory: "Groceries", is_transfer: false, is_recurring: false, recurrence_cadence: null, confidence: 0.9 }];
   assert.equal(parseVerdicts(JSON.stringify(good)).length, 1, "bare JSON array");
   assert.equal(parseVerdicts("```json\n" + JSON.stringify(good) + "\n```").length, 1, "fenced JSON");
   assert.equal(parseVerdicts("Here are the results:\n" + JSON.stringify(good) + "\nDone!").length, 1, "prose-wrapped JSON");
   assert.equal(parseVerdicts(JSON.stringify([{ id: "a", category: "Not A Real Category" }])).length, 0, "unknown category dropped");
-  assert.equal(parseVerdicts(JSON.stringify([{ category: "Groceries" }])).length, 0, "missing id dropped");
+  assert.equal(parseVerdicts(JSON.stringify([{ id: "a", category: "Groceries" }])).length, 0, "old flat name is no longer a category");
+  assert.equal(parseVerdicts(JSON.stringify([{ category: "Food" }])).length, 0, "missing id dropped");
   assert.equal(parseVerdicts("total garbage").length, 0);
   assert.equal(parseVerdicts(JSON.stringify({ id: "a" })).length, 0, "non-array rejected");
-  const long = parseVerdicts(JSON.stringify([{ id: "a", category: "Groceries", subcategory: "x".repeat(200) }]));
-  assert.equal(long[0].subcategory!.length, 64, "subcategory truncated");
-  assert.equal(long[0].confidence, 0.5, "missing confidence defaults to 0.5");
+  const [cased] = parseVerdicts(JSON.stringify([{ id: "a", category: "food", subcategory: "groceries" }]));
+  assert.deepEqual([cased.category, cased.subcategory], ["Food", "Groceries"], "stored spelling returned");
+  const [wrongSub] = parseVerdicts(JSON.stringify([{ id: "a", category: "Food", subcategory: "Mortgage" }]));
+  assert.equal(wrongSub.subcategory, null, "a subcategory from another category is dropped, the category kept");
+  assert.equal(wrongSub.confidence, 0.5, "missing confidence defaults to 0.5");
+  const custom = [{ name: "Pets", kind: "spending", subcategories: ["Vet"] }];
+  assert.equal(parseVerdicts(JSON.stringify([{ id: "a", category: "Pets", subcategory: "Vet" }]), custom).length, 1, "household list is honored");
+  assert.equal(parseVerdicts(JSON.stringify(good), custom).length, 0, "categories outside the household list are dropped");
+});
+
+test("category list: defaults, fallback kinds, resolve", async () => {
+  const { DEFAULT_TAXONOMY, LEGACY_CATEGORY_MAP, fallbackKind } = await import("@/lib/finance/categoryDefaults");
+  const { resolveCategory } = await import("@/lib/finance/taxonomy");
+  const names = DEFAULT_TAXONOMY.map((c) => c.name);
+  assert.equal(new Set(names).size, names.length, "default category names are unique");
+  for (const [old, t] of Object.entries(LEGACY_CATEGORY_MAP)) {
+    const c = DEFAULT_TAXONOMY.find((x) => x.name === t.category);
+    assert.ok(c, `${old} maps to a default category`);
+    if (t.subcategory) assert.ok(c!.subcategories.includes(t.subcategory), `${old} maps to a real subcategory`);
+  }
+  assert.equal(fallbackKind("Saving & investing"), "saving");
+  assert.equal(fallbackKind("Retirement Contributions"), "saving", "old names keep their meaning");
+  assert.equal(fallbackKind("Income - Salary"), "income", "hyphen variant");
+  assert.equal(fallbackKind("Not counted"), "transfer");
+  assert.equal(fallbackKind("Something new"), "spending");
+  const tree = DEFAULT_TAXONOMY.map((c, i) => ({ id: String(i), name: c.name, kind: c.kind, sortOrder: i, subcategories: c.subcategories.map((s, j) => ({ id: `${i}.${j}`, name: s, sortOrder: j })) }));
+  assert.deepEqual(resolveCategory(tree, "health", "THERAPY"), { ok: true, category: "Health", subcategory: "Therapy" });
+  assert.deepEqual(resolveCategory(tree, "Health", ""), { ok: true, category: "Health", subcategory: null });
+  assert.equal(resolveCategory(tree, "Health", "Mortgage").ok, false, "subcategory must belong to the category");
+  assert.equal(resolveCategory(tree, "Healthcare").ok, false, "old flat names are not on the new list");
 });
 
 test("simplefin: isTransferTransaction heuristic", async () => {

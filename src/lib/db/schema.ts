@@ -10,6 +10,8 @@ import {
   boolean,
   numeric,
   uuid,
+  unique,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import type { AdapterAccountType } from "next-auth/adapters";
 
@@ -257,7 +259,7 @@ export const transactions = pgTable(
      * Spending aggregations exclude these to prevent double-counting.
      */
     isTransfer: boolean("is_transfer").notNull().default(false),
-    /** AI-derived spending category from a closed taxonomy (e.g. "Food & Dining"). */
+    /** AI-derived category from the household's category list (e.g. "Food"); see categories. */
     aiCategory: text("ai_category"),
     /** AI-derived more-specific label, free-form (e.g. "doordash" or "spotify"). */
     aiSubcategory: text("ai_subcategory"),
@@ -280,6 +282,35 @@ export const transactions = pgTable(
     uniqueIndex("transactions_ext_id_idx").on(t.accountId, t.externalTxId),
     index("transactions_user_date_idx").on(t.userId, t.date),
     index("transactions_account_date_idx").on(t.accountId, t.date),
+  ],
+);
+
+/* ---------- Category list (two levels) ---------- */
+
+/**
+ * The household's editable category list: top-level categories (parent_id null)
+ * and their subcategories. Transactions, rules, budgets and alerts store the
+ * names; this table says which names exist and how each category counts.
+ *
+ * scope_id is the household id, or the user id for someone not in a household.
+ * kind (spending | saving | income | transfer) lives on the top level and
+ * decides whether a category is living expense, saving, income or not counted.
+ */
+export const categories = pgTable(
+  "categories",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    scopeId: text("scope_id").notNull(),
+    parentId: uuid("parent_id").references((): AnyPgColumn => categories.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    kind: text("kind").notNull().default("spending"),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdAt: timestamp("created_at", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("categories_scope_idx").on(t.scopeId),
+    unique("categories_scope_parent_name_uq").on(t.scopeId, t.parentId, t.name).nullsNotDistinct(),
   ],
 );
 

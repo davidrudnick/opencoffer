@@ -1,12 +1,6 @@
+import { fallbackKind, type CategoryKind } from "@/lib/finance/categoryDefaults";
+
 export const UNCATEGORIZED = "Uncategorized";
-export const TRANSFER_CATEGORY = "Transfer";
-export const SAVINGS_CATEGORIES = ["Retirement Contributions", "Investments"] as const;
-export const INCOME_CATEGORIES = [
-  "Income — Salary",
-  "Income — Dividend",
-  "Income — Refund",
-  "Income — Other",
-] as const;
 
 export type SpendingKind = "consumption" | "savings" | "all";
 export type OutflowKind = "consumption" | "savings" | "income" | "transfer";
@@ -86,21 +80,22 @@ export function effectiveCategoryFromParts(parts: {
   return normalizeCategoryName(parts.overrideCategory ?? parts.aiCategory ?? parts.rawCategory);
 }
 
-function normalizedIncomeCategory(category: string): string {
-  return category.replace(" - ", " — ");
-}
-
+/** How a transaction counts. Pass the category's kind from the household's list
+ *  when you have it; otherwise the default and older category names decide. */
 export function classifyOutflowKind({
   category,
   isTransfer,
+  kind,
 }: {
   category: string | null | undefined;
   isTransfer: boolean;
+  kind?: CategoryKind | null;
 }): OutflowKind {
-  const normalized = normalizeCategoryName(category);
-  if (isTransfer || normalized === TRANSFER_CATEGORY) return "transfer";
-  if ((SAVINGS_CATEGORIES as readonly string[]).includes(normalized)) return "savings";
-  if ((INCOME_CATEGORIES as readonly string[]).includes(normalizedIncomeCategory(normalized))) return "income";
+  if (isTransfer) return "transfer";
+  const k = kind ?? fallbackKind(normalizeCategoryName(category));
+  if (k === "transfer") return "transfer";
+  if (k === "saving") return "savings";
+  if (k === "income") return "income";
   return "consumption";
 }
 

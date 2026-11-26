@@ -94,17 +94,22 @@ automatically. On a credit-card statement the payment appears as a POSITIVE
 amount; keep it positive — any inflow on a credit account is treated as a
 payment/refund, never income.
 
-## Standard categories (optional `category` column)
+## Categories (optional `category` and `subcategory` columns)
 
-Food & Dining · Groceries · Coffee & Cafes · Transportation · Gas · Travel ·
-Shopping · Entertainment · Subscriptions · Bills & Utilities ·
-Phone & Internet · Healthcare · Insurance · Education · Personal Care ·
-Home & Maintenance · Rent & Mortgage · Taxes · Charity & Gifts · Cash & ATM ·
-Fees · Investments · Retirement Contributions · Income — Salary ·
-Income — Dividend · Income — Refund · Income — Other · Transfer · Other
+Categories come from the household's two-level list in **Settings →
+Categories** (category › subcategory). The default list:
 
-(The dash in `Income — Salary` is an em-dash. Custom category names are also
-accepted, but the standard list keeps dashboards coherent.)
+Taxes · Housing · Utilities · Kids · Food · Transportation · Health ·
+Insurance · Shopping · Travel · Fun & subscriptions · Giving ·
+Work & professional · Fees · Other · Saving & investing · Income ·
+Not counted
+
+Each has its own subcategories (for example Food › Groceries, Health ›
+Therapy, Income › Paycheck). Use the names exactly as the settings page shows
+them, or leave both columns empty and let the AI categorizer fill them in after
+import, which is often better. The import stores what you give it; a name that
+isn't on the list shows up under "Names not on the list" in Settings →
+Categories, where it can be moved onto the list.
 
 ## After import
 

@@ -1,4 +1,4 @@
-import { and, eq, gte, ilike, inArray, lte, or, type SQL } from "drizzle-orm";
+import { and, eq, gte, ilike, inArray, lte, or, sql, type SQL } from "drizzle-orm";
 import { financialAccounts, transactions } from "@/lib/db/schema";
 import { householdUserIds } from "@/lib/household";
 
@@ -11,6 +11,7 @@ export type TransactionFilters = {
   search?: string | null;
   accountId?: string | null;
   category?: string | null;
+  subcategory?: string | null;
   startDate?: string | null;
   endDate?: string | null;
 };
@@ -23,6 +24,7 @@ export function parseTransactionFilters(params: URLSearchParams): TransactionFil
     search: get("q") ?? get("search"),
     accountId: get("accountId") ?? get("account"),
     category: get("category"),
+    subcategory: get("subcategory"),
     startDate: get("startDate") ?? get("from"),
     endDate: get("endDate") ?? get("to"),
   };
@@ -34,6 +36,7 @@ export function transactionFiltersToQuery(filters: TransactionFilters): URLSearc
   if (filters.search) params.set("q", filters.search);
   if (filters.accountId) params.set("accountId", filters.accountId);
   if (filters.category) params.set("category", filters.category);
+  if (filters.subcategory) params.set("subcategory", filters.subcategory);
   if (filters.startDate) params.set("startDate", filters.startDate);
   if (filters.endDate) params.set("endDate", filters.endDate);
   return params;
@@ -75,13 +78,16 @@ export async function transactionWhere(
     conditions.push(lte(transactions.date, end));
   }
 
+  // Match the category a transaction actually uses: manual, else AI, else the bank's.
   if (filters.category) {
     conditions.push(
-      or(
-        ilike(transactions.overrideCategory, filters.category),
-        ilike(transactions.aiCategory, filters.category),
-        ilike(transactions.category, filters.category),
-      )!,
+      sql`lower(coalesce(${transactions.overrideCategory}, ${transactions.aiCategory}, ${transactions.category}, '')) = lower(${filters.category})`,
+    );
+  }
+  if (filters.subcategory) {
+    conditions.push(
+      sql`lower(coalesce(case when ${transactions.overrideCategory} is not null then ${transactions.overrideSubcategory}
+        else coalesce(${transactions.aiSubcategory}, ${transactions.subcategory}) end, '')) = lower(${filters.subcategory})`,
     );
   }
 
@@ -98,6 +104,8 @@ export async function transactionWhere(
         ilike(transactions.overrideCategory, like),
         ilike(transactions.aiCategory, like),
         ilike(transactions.category, like),
+        ilike(transactions.overrideSubcategory, like),
+        ilike(transactions.aiSubcategory, like),
       )!,
     );
   }

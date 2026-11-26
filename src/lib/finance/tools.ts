@@ -27,9 +27,6 @@ import {
   ownTransactionsWhere,
 } from "@/lib/finance/accountScope";
 import {
-  INCOME_CATEGORIES,
-  SAVINGS_CATEGORIES,
-  TRANSFER_CATEGORY,
   buildSavingsDestinationSlices,
   dateWindowLabel,
   describeExclusions,
@@ -46,6 +43,17 @@ import { listRealAssetsForUser } from "@/lib/real-assets/data";
 import { isStaleBalance } from "@/lib/finance/accountFreshness";
 import { findRecurringStreams, type Charge, type RecurringAnalysis } from "@/lib/finance/recurring";
 import { importRowSchema, type ImportRow } from "@/lib/finance/importRows";
+import {
+  addCategory,
+  categoryUsage,
+  deleteCategory,
+  fallbackKindPairs,
+  getTaxonomy,
+  mergeInto,
+  renameCategory,
+  resolveCategory,
+  setCategoryKind,
+} from "@/lib/finance/taxonomy";
 import {
   firstSyncedDate,
   insertImportRows,
@@ -93,6 +101,41 @@ export function effectiveCategorySQL() {
   return sql<string>`coalesce(${transactions.overrideCategory}, ${transactions.aiCategory}, ${transactions.category}, 'Uncategorized')`;
 }
 
+/** Subcategory that belongs to the effective category: a manual category brings its
+ *  own subcategory (or none), so an AI subcategory from another category never leaks. */
+export function effectiveSubcategorySQL() {
+  return sql<string | null>`(case when ${transactions.overrideCategory} is not null then ${transactions.overrideSubcategory}
+    else coalesce(${transactions.aiSubcategory}, ${transactions.subcategory}) end)`;
+}
+
+/** JS twin of effectiveSubcategorySQL for rows already loaded. */
+export function effectiveSubcategory(t: {
+  overrideCategory?: string | null;
+  overrideSubcategory?: string | null;
+  aiSubcategory?: string | null;
+  subcategory?: string | null;
+}): string | null {
+  return t.overrideCategory != null ? t.overrideSubcategory ?? null : t.aiSubcategory ?? t.subcategory ?? null;
+}
+
+/**
+ * The effective category's kind (spending | saving | income | transfer): from the
+ * household's category list, else from the default and older names.
+ */
+export function categoryKindSQL() {
+  const fallback = sql.join(
+    fallbackKindPairs().map(([name, kind]) => sql`when ${name} then ${kind}`),
+    sql` `,
+  );
+  return sql<string>`coalesce(
+    (select c.kind from categories c
+      where c.parent_id is null and c.name = ${effectiveCategorySQL()}
+        and c.scope_id = coalesce((select u.household_id::text from users u where u.id = ${transactions.userId}), ${transactions.userId})
+      limit 1),
+    (case ${effectiveCategorySQL()} ${fallback} else 'spending' end)
+  )`;
+}
+
 export function effectiveIsTransferSQL() {
   return sql<boolean>`coalesce(${transactions.overrideIsTransfer}, ${transactions.isTransfer}, false)`;
 }
@@ -100,27 +143,24 @@ export function effectiveIsTransferSQL() {
 /**
  * SQL fragment that classifies every transaction into a high-level kind:
  *
- *   consumption — actual living-expense spending (food, rent, subs, bills, …)
- *   savings     — money you moved into wealth (401k, brokerage, HSA, taxable invest)
+ *   consumption — actual living-expense spending (food, housing, taxes, …)
+ *   savings     — money you moved into wealth (401k, brokerage, HSA, 529s)
  *   income      — payroll, dividends, refunds, Zelle-from-someone
  *   transfer    — internal moves (CC payments, account-to-account)
  *
- * Used to keep "spending" answers from being polluted by retirement
- * contributions and other non-consumption outflows.
+ * The category's kind comes from the household's category list, so renaming a
+ * category never changes how it counts. Used to keep "spending" answers from
+ * being polluted by retirement contributions and other non-consumption outflows.
  */
-// Static lists inlined into SQL — they're hard-coded category names, not
-// user input, so a string concat is safe and simpler than parameterizing.
 export function outflowKindSQL() {
   return sql<string>`(
     case
-      when ${effectiveIsTransferSQL()} = true
-        or ${effectiveCategorySQL()} = ${TRANSFER_CATEGORY}
-        then 'transfer'
-      when ${effectiveCategorySQL()} in (${sql.join(SAVINGS_CATEGORIES.map((c) => sql`${c}`), sql`, `)})
-        then 'savings'
-      when ${effectiveCategorySQL()} in (${sql.join(INCOME_CATEGORIES.map((c) => sql`${c}`), sql`, `)})
-        then 'income'
-      else 'consumption'
+      when ${effectiveIsTransferSQL()} = true then 'transfer'
+      else (case ${categoryKindSQL()}
+        when 'transfer' then 'transfer'
+        when 'saving' then 'savings'
+        when 'income' then 'income'
+        else 'consumption' end)
     end
   )`;
 }
@@ -279,7 +319,7 @@ const getRecentTransactions: FinanceTool = {
       account: accountName,
       accountId: t.accountId,
       category: t.overrideCategory ?? t.aiCategory ?? t.category,
-      subcategory: t.overrideSubcategory ?? t.aiSubcategory ?? t.subcategory,
+      subcategory: effectiveSubcategory(t),
       isTransfer: t.overrideIsTransfer ?? t.isTransfer,
       isRecurring: t.isRecurring,
       cadence: t.recurrenceCadence,
@@ -348,6 +388,7 @@ const searchTransactions: FinanceTool = {
       account: accountName,
       accountId: t.accountId,
       category: t.overrideCategory ?? t.aiCategory ?? t.category,
+      subcategory: effectiveSubcategory(t),
       isTransfer: t.overrideIsTransfer ?? t.isTransfer,
       pending: t.pending,
     }));
@@ -364,15 +405,16 @@ const searchTransactions: FinanceTool = {
 const getSpendingByCategory: FinanceTool = {
   name: "get_spending_by_category",
   description:
-    "Aggregate spending (outflows) by category. Defaults to CONSUMPTION only — real living expenses, excluding savings/investments/retirement contributions. Pass kind='savings' for 401k/brokerage deposits, kind='all' to include everything except income. Totals returned as positive numbers. groupBy: month | week | total.",
+    "Aggregate spending (outflows) by category, or by category and subcategory with level='subcategory'. Defaults to CONSUMPTION only — real living expenses, excluding savings/investments/retirement contributions. Pass kind='savings' for 401k/brokerage deposits, kind='all' to include everything except income. Totals returned as positive numbers. groupBy: month | week | total.",
   schema: z
     .object({
       days: z.number().int().min(1).max(730),
       groupBy: z.enum(["total", "month", "week"]),
       kind: z.enum(["consumption", "savings", "all"]),
+      level: z.enum(["category", "subcategory"]).nullish(),
     })
     .strict(),
-  execute: async ({ days, groupBy, kind }, { userId }) => {
+  execute: async ({ days, groupBy, kind, level }, { userId }) => {
     const ids = await householdUserIds(userId);
     // SimpleFIN convention: negative amount = outflow. Negate for friendly totals.
     const baseWhere = and(
@@ -384,42 +426,30 @@ const getSpendingByCategory: FinanceTool = {
       ownTransactionsWhere(),
     );
     const effectiveCategory = effectiveCategorySQL();
-    if (groupBy === "total") {
-      const rows = await db
-        .select({
-          category: effectiveCategory,
-          total: sql<string>`(-1 * sum(${transactions.amount}))::text`,
-          count: sql<number>`count(*)::int`,
-        })
-        .from(transactions)
-        .where(baseWhere)
-        .groupBy(effectiveCategory)
-        .orderBy(sql`sum(${transactions.amount}) asc`);
-      return rows.map((r) => ({
-        period: "total",
-        category: r.category,
-        total: num(r.total),
-        count: r.count,
-      }));
-    }
+    const bySub = level === "subcategory";
+    const effectiveSub = effectiveSubcategorySQL();
     const period =
-      groupBy === "month"
-        ? sql<string>`to_char(date_trunc('month', ${transactions.date}), 'YYYY-MM')`
-        : sql<string>`to_char(date_trunc('week', ${transactions.date}), 'IYYY-IW')`;
+      groupBy === "total"
+        ? sql<string>`'total'`
+        : groupBy === "month"
+          ? sql<string>`to_char(date_trunc('month', ${transactions.date}), 'YYYY-MM')`
+          : sql<string>`to_char(date_trunc('week', ${transactions.date}), 'IYYY-IW')`;
     const rows = await db
       .select({
         period,
         category: effectiveCategory,
+        subcategory: bySub ? effectiveSub : sql<string | null>`null`,
         total: sql<string>`(-1 * sum(${transactions.amount}))::text`,
         count: sql<number>`count(*)::int`,
       })
       .from(transactions)
       .where(baseWhere)
-      .groupBy(period, effectiveCategory)
-      .orderBy(period, sql`sum(${transactions.amount}) asc`);
+      .groupBy(...(groupBy === "total" ? [] : [period]), effectiveCategory, ...(bySub ? [effectiveSub] : []))
+      .orderBy(...(groupBy === "total" ? [] : [period]), sql`sum(${transactions.amount}) asc`);
     return rows.map((r) => ({
       period: r.period,
       category: r.category,
+      ...(bySub ? { subcategory: r.subcategory ?? null } : {}),
       total: num(r.total),
       count: r.count,
     }));
@@ -1736,7 +1766,7 @@ const setTransactionCategory: FinanceTool = {
   name: "set_transaction_category",
   mutates: true,
   description:
-    "Set or change the category on a single transaction. The user can introduce ANY new category name — it doesn't have to be in the standard list. Use after the user asks to fix a categorization (e.g. 'mark that as travel'). Pass null to clear the override and fall back to the AI guess.",
+    "Set or change the category and subcategory on a single transaction. Both must come from the household's category list (see list_categories); add a new one with edit_categories first if the user wants one that doesn't exist. Use after the user asks to fix a categorization (e.g. 'mark that as travel'). Pass category null to clear the override and fall back to the AI guess.",
   schema: z
     .object({
       transactionId: z.string().uuid(),
@@ -1746,15 +1776,21 @@ const setTransactionCategory: FinanceTool = {
     .strict(),
   execute: async ({ transactionId, category, subcategory }, { userId }) => {
     const ids = await householdUserIds(userId);
+    let values: { overrideCategory: string | null; overrideSubcategory: string | null } = {
+      overrideCategory: null,
+      overrideSubcategory: null,
+    };
+    if (category != null) {
+      const resolved = resolveCategory(await getTaxonomy(userId), category, subcategory);
+      if (!resolved.ok) return { ok: false, error: resolved.error };
+      values = { overrideCategory: resolved.category, overrideSubcategory: resolved.subcategory };
+    }
     const r = await db
       .update(transactions)
-      .set({
-        overrideCategory: category,
-        overrideSubcategory: subcategory,
-      })
+      .set(values)
       .where(and(inArray(transactions.userId, ids), eq(transactions.id, transactionId)))
       .returning({ id: transactions.id });
-    return { ok: r.length > 0, updated: r.length, category };
+    return { ok: r.length > 0, updated: r.length, category: values.overrideCategory, subcategory: values.overrideSubcategory };
   },
 };
 
@@ -1762,7 +1798,7 @@ const bulkSetCategoryByMerchant: FinanceTool = {
   name: "bulk_set_category_by_merchant",
   mutates: true,
   description:
-    "Re-categorize every transaction whose merchant or description matches a substring. Useful for 'put all my Spotify charges under Music' or 'tag everything from Whole Foods as Groceries'. Returns how many rows were updated.",
+    "Re-categorize every transaction whose merchant or description matches a substring, with a category and optional subcategory from the household's list (see list_categories). Useful for 'put all my Spotify charges under Streaming' or 'tag everything from Whole Foods as Groceries'. Returns how many rows were updated.",
   schema: z
     .object({
       matchSubstring: z.string().min(2).max(120),
@@ -1772,9 +1808,11 @@ const bulkSetCategoryByMerchant: FinanceTool = {
     .strict(),
   execute: async ({ matchSubstring, category, subcategory }, { userId }) => {
     const ids = await householdUserIds(userId);
+    const resolved = resolveCategory(await getTaxonomy(userId), category, subcategory);
+    if (!resolved.ok) return { ok: false, error: resolved.error };
     const r = await db
       .update(transactions)
-      .set({ overrideCategory: category, overrideSubcategory: subcategory })
+      .set({ overrideCategory: resolved.category, overrideSubcategory: resolved.subcategory })
       .where(
         and(
           inArray(transactions.userId, ids),
@@ -1783,7 +1821,7 @@ const bulkSetCategoryByMerchant: FinanceTool = {
         ),
       )
       .returning({ id: transactions.id });
-    return { ok: r.length > 0, updated: r.length, category, matchSubstring };
+    return { ok: r.length > 0, updated: r.length, category: resolved.category, subcategory: resolved.subcategory, matchSubstring };
   },
 };
 
@@ -2115,23 +2153,67 @@ const forget: FinanceTool = {
 const listCategories: FinanceTool = {
   name: "list_categories",
   description:
-    "List every category currently in use for the user's transactions (merging AI guesses, user overrides, and raw aggregator categories) with row counts. Use when the user asks 'what categories do I have' or before bulk-renaming.",
+    "List the household's category list: each category with its kind (spending | saving | income | transfer = not counted) and its subcategories, with how many transactions use each. Also lists category names transactions still use that aren't on the list (from before the list existed). Use before setting categories, and when the user asks 'what categories do I have'.",
   schema: z.object({}).strict(),
   execute: async (_args, { userId }) => {
-    const ids = await householdUserIds(userId);
-    const rows = await db
-      .select({
-        category: sql<string>`coalesce(${transactions.overrideCategory}, ${transactions.aiCategory}, ${transactions.category}, 'Uncategorized')`,
-        count: sql<number>`count(*)::int`,
-        overrides: sql<number>`count(${transactions.overrideCategory})::int`,
-      })
-      .from(transactions)
-      .where(inArray(transactions.userId, ids))
-      .groupBy(
-        sql`coalesce(${transactions.overrideCategory}, ${transactions.aiCategory}, ${transactions.category}, 'Uncategorized')`,
-      )
-      .orderBy(sql`count(*) desc`);
-    return rows;
+    const tree = await getTaxonomy(userId);
+    const usage = await categoryUsage(userId);
+    const count = (c: string, s?: string | null) =>
+      usage.filter((u) => u.category === c && (s === undefined || u.subcategory === s)).reduce((n, u) => n + u.count, 0);
+    const known = new Set(tree.map((c) => c.name));
+    const notOnList = new Map<string, number>();
+    for (const u of usage) if (!known.has(u.category)) notOnList.set(u.category, (notOnList.get(u.category) ?? 0) + u.count);
+    return {
+      categories: tree.map((c) => ({
+        name: c.name,
+        kind: c.kind,
+        transactions: count(c.name),
+        withoutSubcategory: count(c.name, null),
+        subcategories: c.subcategories.map((sc) => ({ name: sc.name, transactions: count(c.name, sc.name) })),
+      })),
+      notOnList: [...notOnList.entries()].sort((a, b) => b[1] - a[1]).map(([name, transactions]) => ({ name, transactions })),
+    };
+  },
+};
+
+const editCategories: FinanceTool = {
+  name: "edit_categories",
+  mutates: true,
+  description:
+    "Write tool: change the household's category list. action='add' adds a category (with kind) or, with parent, a subcategory. action='rename' renames one; renaming onto an existing name merges them. action='merge' moves every transaction, rule, budget and alert using it into `into` (a category, or category + subcategory) and removes it. action='delete' removes an unused one. action='set_kind' changes how a top-level category counts (spending | saving | income | transfer). Renames and merges update every transaction that uses the name. Name a subcategory with both `category` and `subcategory`.",
+  schema: z
+    .object({
+      action: z.enum(["add", "rename", "merge", "delete", "set_kind"]),
+      category: z.string().min(1).max(64),
+      subcategory: z.string().min(1).max(64).nullish(),
+      newName: z.string().min(1).max(64).nullish(),
+      kind: z.enum(["spending", "saving", "income", "transfer"]).nullish(),
+      intoCategory: z.string().min(1).max(64).nullish(),
+      intoSubcategory: z.string().min(1).max(64).nullish(),
+    })
+    .strict(),
+  execute: async ({ action, category, subcategory, newName, kind, intoCategory, intoSubcategory }, { userId }) => {
+    const tree = await getTaxonomy(userId);
+    if (action === "add") {
+      if (subcategory) return addCategory(userId, { name: subcategory, parent: category });
+      return addCategory(userId, { name: category, kind: kind ?? "spending" });
+    }
+    const resolved = resolveCategory(tree, category, subcategory);
+    if (!resolved.ok) return resolved;
+    const node = tree.find((c) => c.name === resolved.category)!;
+    const id = resolved.subcategory ? node.subcategories.find((x) => x.name === resolved.subcategory)!.id : node.id;
+    if (action === "rename") {
+      if (!newName) return { ok: false, error: "rename needs newName." };
+      return renameCategory(userId, id, newName);
+    }
+    if (action === "merge") {
+      if (!intoCategory) return { ok: false, error: "merge needs intoCategory." };
+      return mergeInto(userId, id, { category: intoCategory, subcategory: intoSubcategory ?? null });
+    }
+    if (action === "delete") return deleteCategory(userId, id);
+    if (resolved.subcategory) return { ok: false, error: "Only a top-level category has a kind." };
+    if (!kind) return { ok: false, error: "set_kind needs kind." };
+    return setCategoryKind(userId, id, kind);
   },
 };
 
@@ -2170,6 +2252,7 @@ export const financeTools: FinanceTool[] = [
   runCategorization,
   importTransactions,
   listCategories,
+  editCategories,
   getInsights,
   setAccountGroup,
   setAccountHeldFor,

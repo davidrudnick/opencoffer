@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { auth } from "@/auth";
 import { db } from "@/lib/db/client";
 import { budgets } from "@/lib/db/schema";
+import { getTaxonomy, resolveCategory } from "@/lib/finance/taxonomy";
 
 export async function GET() {
   const session = await auth();
@@ -22,11 +23,13 @@ export async function POST(req: Request) {
   if (!session?.user?.id) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const parsed = body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "bad request" }, { status: 400 });
+  const resolved = resolveCategory(await getTaxonomy(session.user.id), parsed.data.category);
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: 400 });
   const [row] = await db
     .insert(budgets)
     .values({
       userId: session.user.id,
-      category: parsed.data.category,
+      category: resolved.category,
       monthlyAmount: String(parsed.data.monthlyAmount),
     })
     .onConflictDoUpdate({

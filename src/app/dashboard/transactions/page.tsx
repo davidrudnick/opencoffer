@@ -6,6 +6,7 @@ import { count, desc, eq, inArray } from "drizzle-orm";
 import { AppBar } from "@/components/AppBar";
 import { householdUserIds } from "@/lib/household";
 import { parseTransactionFilters, transactionWhere } from "@/lib/finance/transactionFilters";
+import { getTaxonomy } from "@/lib/finance/taxonomy";
 import { TransactionsClient } from "./TransactionsClient";
 
 export const dynamic = "force-dynamic";
@@ -33,7 +34,7 @@ export default async function TransactionsPage({
   const where = await transactionWhere(userId, filters);
   const ids = await householdUserIds(userId);
 
-  const [rows, [countRow], accounts, rules] = await Promise.all([
+  const [rows, [countRow], accounts, rules, taxonomy] = await Promise.all([
     db
       .select({
         id: transactions.id,
@@ -85,12 +86,13 @@ export default async function TransactionsPage({
       .from(categoryRules)
       .where(eq(categoryRules.userId, userId))
       .orderBy(desc(categoryRules.createdAt)),
+    getTaxonomy(userId),
   ]);
 
   const total = countRow?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const hasFilters = Boolean(
-    filters.search || filters.accountId || filters.category || filters.startDate || filters.endDate,
+    filters.search || filters.accountId || filters.category || filters.subcategory || filters.startDate || filters.endDate,
   );
 
   return (
@@ -117,10 +119,12 @@ export default async function TransactionsPage({
             createdAt: r.createdAt.toISOString(),
           }))}
           accounts={accounts}
+          categories={taxonomy.map((c) => ({ name: c.name, kind: c.kind, subcategories: c.subcategories.map((x) => x.name) }))}
           filters={{
             search: filters.search ?? "",
             accountId: filters.accountId ?? "",
             category: filters.category ?? "",
+            subcategory: filters.subcategory ?? "",
             startDate: filters.startDate ?? "",
             endDate: filters.endDate ?? "",
           }}

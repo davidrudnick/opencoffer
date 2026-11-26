@@ -29,6 +29,7 @@ OpenCoffer is read-only against your financial accounts. It syncs through [Simpl
 - **Bank & brokerage sync** via SimpleFIN — one-token setup, encrypted access URLs.
 - **Net worth, cash flow, spending, subscriptions, holdings, real assets, budgets, alerts, saved charts** — all deterministic, all generated from your database.
 - **Deterministic transaction rules** — create merchant/name matching rules from transactions before AI categorization runs.
+- **Two-level categories you can edit** — every transaction gets a category and subcategory from one household list (Settings → Categories). Each category's kind (spending, saving, income, not counted) decides how it counts, so renames never change totals.
 - **Merchant-cache categorization** — known merchants reuse their most recent category (manual corrections win and stay sticky); only new merchants hit the LLM. See [docs/categorization.md](docs/categorization.md).
 - **Family accounts** — tag an account as held for a child (529/UTMA): it leaves your net worth and allocations, contributions count as gifts, and each family member gets their own allocation + history view. See [docs/family-accounts.md](docs/family-accounts.md).
 - **Recurring charge tracking** — detects billing cadence, normalises to a monthly cost, predicts the next charge, flags lapsed subscriptions and price increases.
@@ -221,7 +222,7 @@ The LLM writes the commentary; finance totals come from deterministic database-b
 
 ### Token access levels
 
-Tokens are minted **read-only** by default. A read-only token cannot call the tools that change stored data (`set_transaction_category`, `bulk_set_category_by_merchant`, `run_categorization`, `import_transactions`, `set_account_group`, `set_account_held_for`, `remember`, `forget`) — the server rejects them and omits them from `tools/list` entirely, so a connected agent never sees they exist.
+Tokens are minted **read-only** by default. A read-only token cannot call the tools that change stored data (`set_transaction_category`, `bulk_set_category_by_merchant`, `run_categorization`, `import_transactions`, `edit_categories`, `set_account_group`, `set_account_held_for`, `remember`, `forget`) — the server rejects them and omits them from `tools/list` entirely, so a connected agent never sees they exist.
 
 Choose **Read & write** in Settings → MCP when you want an agent to be able to fix categories, backfill historical transactions from statements, or keep long-term memories. Tokens created before access levels existed remain read-only; issue a new token if one of your agents needs write access.
 

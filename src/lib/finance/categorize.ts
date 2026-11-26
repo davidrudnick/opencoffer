@@ -3,8 +3,8 @@
  *
  * Finds transactions that haven't been AI-classified yet, batches them, and
  * asks the user's default LLM to assign:
- *   - category    — closed list (Food & Dining, Groceries, Rent, ...)
- *   - subcategory — free-form, more specific (e.g. "doordash", "spotify")
+ *   - category    — one of the household's categories (Settings → Categories)
+ *   - subcategory — one of that category's subcategories, or none
  *   - is_transfer — model's second opinion vs our regex heuristic
  *   - confidence  — 0..1 self-reported
  *
@@ -22,42 +22,35 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { transactions, financialAccounts, llmCredentials, users } from "@/lib/db/schema";
 import { applyCategoryRules } from "@/lib/finance/rules";
+import { DEFAULT_TAXONOMY, getTaxonomy, type TaxonomyNode } from "@/lib/finance/taxonomy";
 import { getModel } from "@/lib/llm/providers";
 import { streamText } from "ai";
 
-export const CATEGORIES = [
-  "Food & Dining",
-  "Groceries",
-  "Coffee & Cafes",
-  "Transportation",
-  "Gas",
-  "Travel",
-  "Shopping",
-  "Entertainment",
-  "Subscriptions",
-  "Bills & Utilities",
-  "Phone & Internet",
-  "Healthcare",
-  "Insurance",
-  "Education",
-  "Personal Care",
-  "Home & Maintenance",
-  "Rent & Mortgage",
-  "Taxes",
-  "Charity & Gifts",
-  "Cash & ATM",
-  "Fees",
-  "Investments",
-  "Retirement Contributions",
-  "Income — Salary",
-  "Income — Dividend",
-  "Income — Refund",
-  "Income — Other",
-  "Transfer",
-  "Other",
-] as const;
-type Category = (typeof CATEGORIES)[number];
-const CATEGORY_SET = new Set<string>(CATEGORIES);
+/** Snapshot of the household's category list the categorizer validates against. */
+export type CategoryChoices = Array<{ name: string; kind: string; subcategories: string[] }>;
+
+/** The default list, for callers (and tests) that have no household list at hand. */
+export const DEFAULT_CHOICES: CategoryChoices = DEFAULT_TAXONOMY.map((c) => ({
+  name: c.name,
+  kind: c.kind,
+  subcategories: c.subcategories,
+}));
+
+function toChoices(tree: TaxonomyNode[]): CategoryChoices {
+  return tree.map((c) => ({ name: c.name, kind: c.kind, subcategories: c.subcategories.map((s) => s.name) }));
+}
+
+/** A model's (category, subcategory) checked against the list: stored spelling, or null if unknown. */
+export function checkChoice(
+  choices: CategoryChoices,
+  category: string,
+  subcategory: string | null,
+): { category: string; subcategory: string | null } | null {
+  const c = choices.find((x) => x.name.toLowerCase() === category.trim().toLowerCase());
+  if (!c) return null;
+  const sub = subcategory == null ? null : c.subcategories.find((x) => x.toLowerCase() === String(subcategory).trim().toLowerCase()) ?? null;
+  return { category: c.name, subcategory: sub };
+}
 
 const BATCH_SIZE = 25;
 
@@ -74,7 +67,7 @@ type Row = {
 
 type Verdict = {
   id: string;
-  category: Category;
+  category: string;
   subcategory: string | null;
   is_transfer: boolean;
   is_recurring: boolean;
@@ -118,7 +111,7 @@ async function loadMerchantCache(userId: string): Promise<Map<string, MerchantCa
       lower(coalesce(merchant_name, name)) as key,
       (amount < 0) as neg,
       coalesce(override_category, ai_category) as category,
-      ai_subcategory as subcategory,
+      case when override_category is not null then override_subcategory else ai_subcategory end as subcategory,
       is_recurring,
       recurrence_cadence,
       is_transfer
@@ -225,13 +218,18 @@ export async function categorizeUncategorized(
   };
   if (rows.length === 0) return report;
 
+  const choices = toChoices(await getTaxonomy(userId));
+
   // First pass: known merchants get their category copied instead of an LLM call.
   const cache = await loadMerchantCache(userId);
   const needModel: Row[] = [];
   const now0 = new Date();
   for (const row of rows) {
     const key = `${(row.merchantName ?? row.name).toLowerCase()}|${Number(row.amount) < 0}`;
-    const hit = VOLATILE_MERCHANT.test(key) ? undefined : cache.get(key);
+    const cached = VOLATILE_MERCHANT.test(key) ? undefined : cache.get(key);
+    // A cached category from an older list that no longer exists goes to the model.
+    const checked = cached ? checkChoice(choices, cached.category, cached.subcategory) : null;
+    const hit = cached && checked ? { ...cached, ...checked } : undefined;
     if (!hit) {
       needModel.push(row);
       continue;
@@ -267,7 +265,7 @@ export async function categorizeUncategorized(
 
   for (let i = 0; i < needModel.length; i += BATCH_SIZE) {
     const batch = needModel.slice(i, i + BATCH_SIZE);
-    const prompt = buildPrompt(batch, userRules);
+    const prompt = buildPrompt(batch, userRules, choices);
     let raw = "";
     try {
       const result = streamText({ model, prompt });
@@ -278,7 +276,7 @@ export async function categorizeUncategorized(
       continue;
     }
 
-    const verdicts = parseVerdicts(raw);
+    const verdicts = parseVerdicts(raw, choices);
     if (verdicts.length === 0) {
       console.warn("[categorize] could not parse LLM output, raw:", raw.slice(0, 300));
       report.failedBatches++;
@@ -310,7 +308,7 @@ export async function categorizeUncategorized(
   return report;
 }
 
-function buildPrompt(batch: Row[], userRules: string | null = null): string {
+function buildPrompt(batch: Row[], userRules: string | null = null, choices: CategoryChoices = DEFAULT_CHOICES): string {
   const txJson = batch.map((r) => ({
     id: r.id,
     date: r.date.toISOString().slice(0, 10),
@@ -330,28 +328,17 @@ Account types: depository=checking/savings, credit=credit card, investment=broke
 
 For each transaction below, return one JSON object with:
   - "id": exact id string from input
-  - "category": one of EXACTLY these values: ${CATEGORIES.map((c) => JSON.stringify(c)).join(", ")}
-  - "subcategory": a short lower-case label like "doordash", "spotify", "verizon", "rent", "paycheck", or null
+  - "category": one of the categories listed below, spelled EXACTLY as shown
+  - "subcategory": one of THAT category's subcategories listed below, spelled exactly, or null if none fits
   - "is_transfer": true ONLY if this is an internal movement (credit-card payment, transfer between user's own accounts, brokerage core-position pass-through, etc) — NOT real spending or real income. If unsure, copy the "flagged_as_transfer" value.
   - "is_recurring": true if you recognize this as a recurring/subscription pattern (Spotify, Netflix, Verizon, rent, gym, insurance auto-debit, recurring 401k contribution, etc.). False for one-off purchases.
   - "recurrence_cadence": if is_recurring, one of "monthly" | "weekly" | "biweekly" | "quarterly" | "annual" | "other"; else null.
   - "confidence": number 0..1
 
-Examples:
-  Paycheck deposit → "Income — Salary"
-  Zelle FROM a person → likely "Income — Other" (rent split, payback, etc)
-  Zelle TO a person for "rent" → "Rent & Mortgage"
-  Dividend received → "Income — Dividend"
-  Tax refund from State → "Income — Refund"
-  401k or 403b contribution debited on the investment account → "Retirement Contributions" (NOT transfer)
-  Spotify, Netflix, Twilio monthly → "Subscriptions"
-  Doordash, Uber Eats, restaurant → "Food & Dining"
-  Whole Foods, Trader Joe's → "Groceries"
-  ATM withdrawal, branch withdrawal → "Cash & ATM"
-  ATT/Verizon phone bill → "Phone & Internet"
-  Progressive/Geico → "Insurance"
-  Volkswagen Credit / car loan / student loan → "Bills & Utilities" (or "Other" if you must)
-  IRS payment → "Taxes"
+CATEGORIES (kind in brackets: spending = living expense, saving = money into savings/investments, income = money in, transfer = not counted, e.g. card payments and moves between the user's own accounts):
+${choices.map((c) => `  ${JSON.stringify(c.name)} [${c.kind}]: ${c.subcategories.map((s) => JSON.stringify(s)).join(", ") || "(no subcategories)"}`).join("\n")}
+
+Pick the category by what the money was for, then the closest subcategory. Use a "transfer"-kind category only for card payments and moves between the user's own accounts, and a "saving"-kind category for contributions to retirement, brokerage, 529, HSA or similar accounts (NOT transfer). If the list has an "Income" category, paychecks, dividends, refunds and Zelle FROM a person go there.
 
 ${userRules ? `USER CONTEXT & RULES (these override the general guidance when they apply):\n${userRules}\n\n` : ""}Respond with a JSON array of objects, ONE per input. No prose, no markdown fences, JSON only.
 
@@ -360,7 +347,7 @@ ${JSON.stringify(txJson, null, 2)}
 `;
 }
 
-export function parseVerdicts(raw: string): Verdict[] {
+export function parseVerdicts(raw: string, choices: CategoryChoices = DEFAULT_CHOICES): Verdict[] {
   // Strip possible markdown fences and any leading prose.
   let s = raw.trim();
   const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/);
@@ -377,11 +364,12 @@ export function parseVerdicts(raw: string): Verdict[] {
       if (!v || typeof v !== "object") continue;
       const id = String(v.id ?? "");
       const cat = String(v.category ?? "");
-      if (!id || !CATEGORY_SET.has(cat)) continue;
+      const checked = id ? checkChoice(choices, cat, v.subcategory == null ? null : String(v.subcategory)) : null;
+      if (!checked) continue;
       out.push({
         id,
-        category: cat as Category,
-        subcategory: v.subcategory == null ? null : String(v.subcategory).slice(0, 64),
+        category: checked.category,
+        subcategory: checked.subcategory,
         is_transfer: v.is_transfer === true,
         is_recurring: v.is_recurring === true,
         recurrence_cadence: v.recurrence_cadence == null ? null : String(v.recurrence_cadence).slice(0, 16),

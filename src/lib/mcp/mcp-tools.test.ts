@@ -474,26 +474,101 @@ test("mcp tool integration", { skip: !ENABLED ? "run via scripts/test-mcp.mjs" :
     assert.deepEqual(await call("recall", { limit: 10 }), []);
   });
 
-  await t.test("set_transaction_category: set, cascade, clear", async () => {
+  await t.test("set_transaction_category: set, cascade, clear, reject unknown", async () => {
     const target: Envelope = await call("search_transactions", { query: "TARGET", limit: 1 });
     const id = target.transactions[0].id as string;
-    await call("set_transaction_category", { transactionId: id, category: "Electronics" });
+    const set: { ok: boolean; category: string; subcategory: string } =
+      await call("set_transaction_category", { transactionId: id, category: "kids", subcategory: "clothes, toys & gear" });
+    assert.deepEqual([set.ok, set.category, set.subcategory], [true, "Kids", "Clothes, toys & gear"], "stored spelling");
     const after: Envelope = await call("search_transactions", { query: "TARGET", limit: 1 });
-    assert.equal(after.transactions[0].category, "Electronics");
+    assert.equal(after.transactions[0].category, "Kids");
+    assert.equal(after.transactions[0].subcategory, "Clothes, toys & gear");
     const spend: Array<{ category: string; total: number }> =
       await call("get_spending_by_category", { days: 20, groupBy: "total", kind: "consumption" });
-    near(spend.find((r) => r.category === "Electronics")!.total, 30.25, "aggregates follow the override");
+    near(spend.find((r) => r.category === "Kids")!.total, 30.25, "aggregates follow the override");
+    const bySub: Array<{ category: string; subcategory: string | null; total: number }> =
+      await call("get_spending_by_category", { days: 20, groupBy: "total", kind: "consumption", level: "subcategory" });
+    near(bySub.find((r) => r.category === "Kids" && r.subcategory === "Clothes, toys & gear")!.total, 30.25, "subcategory level");
+    const bad: { ok: boolean; error: string } = await call("set_transaction_category", { transactionId: id, category: "Electronics" });
+    assert.equal(bad.ok, false, "names not on the list are refused");
+    assert.match(bad.error, /Unknown category/);
+    const wrongSub: { ok: boolean } = await call("set_transaction_category", { transactionId: id, category: "Kids", subcategory: "Mortgage" });
+    assert.equal(wrongSub.ok, false, "subcategory must belong to the category");
     await call("set_transaction_category", { transactionId: id, category: null });
     const cleared: Envelope = await call("search_transactions", { query: "TARGET", limit: 1 });
     assert.equal(cleared.transactions[0].category, "Shopping", "null clears back to AI category");
+    assert.equal(cleared.transactions[0].subcategory, null, "and its subcategory");
   });
 
   await t.test("bulk_set_category_by_merchant", async () => {
-    const res: { updated: number } = await call("bulk_set_category_by_merchant", { matchSubstring: "NETFLIX", category: "Streaming" });
+    const res: { updated: number } = await call("bulk_set_category_by_merchant", { matchSubstring: "NETFLIX", category: "Fun & subscriptions", subcategory: "Streaming & media" });
     assert.equal(res.updated, 4);
     const spend: Array<{ category: string; total: number }> =
       await call("get_spending_by_category", { days: 120, groupBy: "total", kind: "consumption" });
-    near(spend.find((r) => r.category === "Streaming")!.total, 61.96, "all four charges re-bucketed");
+    near(spend.find((r) => r.category === "Fun & subscriptions")!.total, 61.96, "all four charges re-bucketed");
+  });
+
+  await t.test("category list: seeded per household, edits cascade, kinds drive totals", async () => {
+    const { getTaxonomy, categoryScopeId } = await import("@/lib/finance/taxonomy");
+    const tree = await getTaxonomy(u1.id);
+    assert.ok(tree.find((c) => c.name === "Health")?.subcategories.some((x) => x.name === "Therapy"), "default list seeded");
+    assert.equal(await categoryScopeId(u2.id), await categoryScopeId(u1.id), "household members share one list");
+    assert.notEqual(await categoryScopeId(u3.id), await categoryScopeId(u1.id), "outsiders have their own");
+    const partnerTree = await getTaxonomy(u2.id);
+    assert.equal(partnerTree.length, tree.length, "partner sees the same list, seeded once");
+
+    const listed: { categories: Array<{ name: string; kind: string; transactions: number; subcategories: Array<{ name: string; transactions: number }> }>; notOnList: Array<{ name: string }> } =
+      await call("list_categories");
+    const fun = listed.categories.find((c) => c.name === "Fun & subscriptions")!;
+    assert.equal(fun.subcategories.find((x) => x.name === "Streaming & media")!.transactions, 4);
+    assert.ok(listed.notOnList.some((x) => x.name === "Groceries"), "old names still in use are reported");
+
+    // add + rename cascades to transactions
+    assert.equal((await call("edit_categories", { action: "add", category: "Fun & subscriptions", subcategory: "Movies" }) as { ok: boolean }).ok, true);
+    const renamed: { ok: boolean; updatedTransactions: number } =
+      await call("edit_categories", { action: "rename", category: "Fun & subscriptions", subcategory: "Streaming & media", newName: "Streaming" });
+    assert.equal(renamed.ok, true);
+    assert.equal(renamed.updatedTransactions, 4, "renaming a subcategory updates its transactions");
+    const netflix: Envelope = await call("search_transactions", { query: "NETFLIX", limit: 10 });
+    assert.ok(netflix.transactions.every((x) => x.subcategory === "Streaming"));
+
+    // merge a subcategory into another
+    const merged: { ok: boolean } = await call("edit_categories", { action: "merge", category: "Fun & subscriptions", subcategory: "Streaming", intoCategory: "Fun & subscriptions", intoSubcategory: "Movies" });
+    assert.equal(merged.ok, true);
+    const netflix2: Envelope = await call("search_transactions", { query: "NETFLIX", limit: 10 });
+    assert.ok(netflix2.transactions.every((x) => x.subcategory === "Movies"));
+
+    // deleting something in use is refused; unused is fine
+    const refused: { ok: boolean } = await call("edit_categories", { action: "delete", category: "Fun & subscriptions", subcategory: "Movies" });
+    assert.equal(refused.ok, false, "in-use subcategory can't be deleted");
+    assert.equal((await call("edit_categories", { action: "delete", category: "Work & professional", subcategory: "Work expenses" }) as { ok: boolean }).ok, true);
+
+    // a category's kind decides how it counts
+    const before: Array<{ category: string; total: number }> =
+      await call("get_spending_by_category", { days: 120, groupBy: "total", kind: "consumption" });
+    assert.ok(before.some((r) => r.category === "Fun & subscriptions"));
+    await call("edit_categories", { action: "set_kind", category: "Fun & subscriptions", kind: "saving" });
+    const after: Array<{ category: string; total: number }> =
+      await call("get_spending_by_category", { days: 120, groupBy: "total", kind: "consumption" });
+    assert.ok(!after.some((r) => r.category === "Fun & subscriptions"), "a saving-kind category leaves spending");
+    const saved: Array<{ category: string; total: number }> =
+      await call("get_spending_by_category", { days: 120, groupBy: "total", kind: "savings" });
+    near(saved.find((r) => r.category === "Fun & subscriptions")!.total, 61.96, "and counts as saving");
+    await call("edit_categories", { action: "set_kind", category: "Fun & subscriptions", kind: "spending" });
+
+    // renaming a whole category carries its transactions and keeps their subcategories
+    const catRename: { ok: boolean; updatedTransactions: number } =
+      await call("edit_categories", { action: "rename", category: "Fun & subscriptions", newName: "Entertainment & media" });
+    assert.equal(catRename.updatedTransactions, 4);
+    const netflix3: Envelope = await call("search_transactions", { query: "NETFLIX", limit: 10 });
+    assert.ok(netflix3.transactions.every((x) => x.category === "Entertainment & media" && x.subcategory === "Movies"));
+
+    // names not on the list can be moved onto it
+    const { reassignUnlisted } = await import("@/lib/finance/taxonomy");
+    const moved = await reassignUnlisted(u1.id, "Groceries", { category: "Food", subcategory: "Groceries" });
+    assert.equal(moved.ok, true);
+    const groceries: Envelope = await call("search_transactions", { query: "WHOLE FOODS", limit: 10 });
+    assert.ok(groceries.transactions.every((x) => x.category === "Food" && x.subcategory === "Groceries"));
   });
 
   await t.test("set_account_group: override + clear", async () => {
