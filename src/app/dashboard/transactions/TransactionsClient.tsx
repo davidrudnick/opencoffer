@@ -332,7 +332,7 @@ export function TransactionsClient({
             >
               <option value="">Any status</option>
               <option value="needs">Needs category</option>
-              <option value="ai">AI, unreviewed</option>
+              <option value="ai">Unreviewed</option>
               <option value="payee">From your last choice</option>
               <option value="manual">Set by you</option>
             </select>
@@ -856,17 +856,27 @@ function effectiveSubcategory(row: Row) {
 }
 
 /** How the category was set, for the badge and the status filter. */
-function categoryStatus(row: Row): "manual" | "payee" | "ai" | "needs" | "bank" {
+function categoryStatus(row: Row): "manual" | "payee" | "ai" | "review" | "needs" | "bank" {
   if (row.overrideCategory != null) return "manual";
-  if (row.aiCategory != null) return row.autoCategorySource === "payee" ? "payee" : "ai";
+  if (row.aiCategory != null) {
+    if (row.autoCategorySource === "payee") return "payee";
+    return row.autoCategorySource === "review" ? "review" : "ai";
+  }
   return row.category != null ? "bank" : "needs";
 }
 
+const STATUS_LABELS = {
+  payee: "last choice",
+  ai: "AI · unreviewed",
+  review: "earlier review · unreviewed",
+  bank: "bank · unreviewed",
+  needs: "needs category",
+} as const;
+
 function StatusBadge({ row, className = "" }: { row: Row; className?: string }) {
   const st = categoryStatus(row);
-  if (st === "manual" || st === "bank") return null;
-  const label = st === "payee" ? "last choice" : st === "ai" ? "AI · unreviewed" : "needs category";
-  return <span className={`badge ${st === "needs" ? "badge-error" : ""} ${className}`}>{label}</span>;
+  if (st === "manual") return null;
+  return <span className={`badge ${st === "needs" ? "badge-error" : ""} ${className}`}>{STATUS_LABELS[st]}</span>;
 }
 
 function categoryLabel(row: Row) {
@@ -1178,7 +1188,12 @@ function EditModal({
         <div className="grid grid-cols-1 gap-3">
           {!cat && row.aiCategory && (
             <p className="body-s text-on-surface-variant">
-              {row.autoCategorySource === "payee" ? "From your last choice for this payee" : "AI placeholder (unreviewed)"}:{" "}
+              {row.autoCategorySource === "payee"
+                ? "From your last choice for this payee"
+                : row.autoCategorySource === "review"
+                  ? "From an earlier review (unreviewed)"
+                  : "AI placeholder (unreviewed)"}
+              :{" "}
               {row.aiCategory}
               {row.aiSubcategory ? ` › ${row.aiSubcategory}` : ""}. Pick a category to set it yourself.
             </p>

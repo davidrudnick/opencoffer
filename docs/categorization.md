@@ -20,6 +20,12 @@ transactions never copy a category. Categories the AI assigned earlier stay as
 placeholders (`auto_category_source = 'ai'`); the transactions page can filter
 by status: needs category, AI unreviewed, from your last choice, set by you.
 
+**Payees page** (`/dashboard/payees`): payees with totals, how their categories
+were set and what they are, biggest first. Pick a category and apply it to all
+of a payee's transactions as your own choice (it then becomes the payee's
+default), mark a payee always-review, or note what it is. MCP: `list_payees`,
+`categorize_payee`, `set_payee_review` (always-review and notes).
+
 How OpenCoffer assigns a category to each transaction, in priority order:
 
 1. **Manual override** (`override_category`) — set when you recategorize a

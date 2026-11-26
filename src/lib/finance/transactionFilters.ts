@@ -12,7 +12,7 @@ export type TransactionFilters = {
   accountId?: string | null;
   category?: string | null;
   subcategory?: string | null;
-  /** needs = no category · ai = unreviewed AI placeholder · payee = copied from your last choice · manual = set by you or a rule */
+  /** needs = no category · ai = unreviewed (AI, earlier review or bank) · payee = copied from your last choice · manual = set by you or a rule */
   status?: "needs" | "ai" | "payee" | "manual" | null;
   startDate?: string | null;
   endDate?: string | null;
@@ -99,9 +99,12 @@ export async function transactionWhere(
   if (filters.status === "payee") {
     conditions.push(sql`${transactions.overrideCategory} is null and ${transactions.autoCategorySource} = 'payee'`);
   }
+  // Unreviewed: an automatic category you haven't confirmed — the AI's, an earlier
+  // one-off review's, or the bank's own — but not a copy of your last choice.
   if (filters.status === "ai") {
-    conditions.push(sql`${transactions.overrideCategory} is null and ${transactions.aiCategory} is not null
-      and coalesce(${transactions.autoCategorySource}, 'ai') = 'ai'`);
+    conditions.push(sql`${transactions.overrideCategory} is null and (
+      (${transactions.aiCategory} is not null and coalesce(${transactions.autoCategorySource}, 'ai') <> 'payee')
+      or (${transactions.aiCategory} is null and ${transactions.category} is not null))`);
   }
   if (filters.status === "needs") {
     conditions.push(sql`coalesce(${transactions.overrideCategory}, ${transactions.aiCategory}, ${transactions.category}) is null`);

@@ -846,6 +846,30 @@ test("mcp tool integration", { skip: !ENABLED ? "run via scripts/test-mcp.mjs" :
     assert.equal(await count("ai"), 1);
     assert.equal(await count("manual"), 2);
     assert.equal(await count("needs"), 3);
+
+    // Payee review: list, categorize a whole payee, notes, always-review view.
+    type Payees = { total: number; payees: Array<{ key: string; count: number; manual: number; lastChoice: number; needs: number; unreviewed: number; alwaysReview: boolean; note: string | null; categories: Array<{ category: string | null }> }> };
+    const all: Payees = await call("list_payees", { show: "all" }, mu.id);
+    const cafeP = all.payees.find((p) => p.key === "corner cafe")!;
+    assert.deepEqual([cafeP.count, cafeP.manual, cafeP.lastChoice], [2, 1, 1]);
+    const attention: Payees = await call("list_payees", { show: "attention" }, mu.id);
+    assert.ok(attention.payees.some((p) => p.key === "brand new place"), "uncategorized payee needs attention");
+    assert.ok(!attention.payees.some((p) => p.key === "amazon mktpl"), "always-review payees are listed separately");
+    const review: Payees = await call("list_payees", { show: "review" }, mu.id);
+    assert.deepEqual(review.payees.map((p) => p.key), ["amazon mktpl"]);
+    const set: { ok: boolean; updated: number } = await call("categorize_payee", { payee: "brand new place", category: "Food", subcategory: "Restaurants & takeout" }, mu.id);
+    assert.deepEqual([set.ok, set.updated], [true, 1]);
+    const refusedCat: { ok: boolean } = await call("categorize_payee", { payee: "brand new place", category: "Nope" }, mu.id);
+    assert.equal(refusedCat.ok, false, "categories must be on the list");
+    const after: Payees = await call("list_payees", { show: "attention" }, mu.id);
+    assert.ok(!after.payees.some((p) => p.key === "brand new place"), "a categorized payee leaves the attention list");
+    await call("set_payee_review", { payee: "mystery shop", note: "Corner hardware store" }, mu.id);
+    const found: Payees = await call("list_payees", { show: "all", search: "hardware" }, mu.id);
+    assert.deepEqual(found.payees.map((p) => [p.key, p.note]), [["mystery shop", "Corner hardware store"]], "notes are searchable");
+    // A later transaction from the newly categorized payee follows the choice.
+    const later = await tx("BRAND NEW PLACE", 0);
+    await categorizeUncategorized(mu.id);
+    assert.equal((await get(later.id)).aiCategory, "Food", "the payee's new default applies");
   });
 
   await t.test("every registered tool was exercised", () => {

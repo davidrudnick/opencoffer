@@ -105,7 +105,8 @@ hermes "Summarise my last month of spending and flag anything unusual."`;
     ["import_transactions", "backfill historical transactions into an account"],
     ["edit_categories", "add, rename, merge or remove categories and subcategories"],
     ["set_ai_categorization", "turn AI categorization on or off"],
-    ["set_payee_review", "mark a payee as always needing a manual category"],
+    ["set_payee_review", "mark a payee as always needing a manual category, or note what it is"],
+    ["categorize_payee", "set a category on every transaction of a payee"],
     ["set_account_group", "reclassify an account (cash, brokerage, …)"],
     ["remember / forget", "write or delete assistant long-term memories"],
   ];

@@ -54,7 +54,13 @@ import {
   resolveCategory,
   setCategoryKind,
 } from "@/lib/finance/taxonomy";
-import { setAiCategorization, setAlwaysReview } from "@/lib/finance/payees";
+import {
+  categorizePayee,
+  listPayees,
+  setAiCategorization,
+  setAlwaysReview,
+  setPayeeNote,
+} from "@/lib/finance/payees";
 import {
   firstSyncedDate,
   insertImportRows,
@@ -2197,12 +2203,52 @@ const setPayeeReview: FinanceTool = {
   name: "set_payee_review",
   mutates: true,
   description:
-    "Write tool: mark a payee as always needing manual review (alwaysReview=true), so its new transactions never copy its last category and wait for a manual one. Use for payees whose category varies (Amazon, Zelle to different people, checks). `payee` is the merchant name as transactions show it, or the description when there is no merchant; matching is case-insensitive and exact.",
-  schema: z.object({ payee: z.string().min(1).max(500), alwaysReview: z.boolean() }).strict(),
-  execute: async ({ payee, alwaysReview }, { userId }) => {
-    await setAlwaysReview(userId, payee, alwaysReview);
-    return { ok: true, payee: payee.trim().toLowerCase(), alwaysReview };
+    "Write tool: change a payee's settings. alwaysReview=true means its new transactions never copy its last category and wait for a manual one — for payees whose category varies (Amazon, Zelle to different people, checks). note saves what the payee is, in the user's words (empty string clears it). `payee` is the payee key from list_payees (the lowercased merchant, else description); matching is exact.",
+  schema: z
+    .object({
+      payee: z.string().min(1).max(500),
+      alwaysReview: z.boolean().nullish(),
+      note: z.string().max(500).nullish(),
+    })
+    .strict(),
+  execute: async ({ payee, alwaysReview, note }, { userId }) => {
+    if (alwaysReview == null && note == null) return { ok: false, error: "Pass alwaysReview, note, or both." };
+    if (alwaysReview != null) await setAlwaysReview(userId, payee, alwaysReview);
+    if (note != null) await setPayeeNote(userId, payee, note);
+    return { ok: true, payee: payee.trim().toLowerCase(), alwaysReview: alwaysReview ?? undefined, note: note ?? undefined };
   },
+};
+
+const listPayeesTool: FinanceTool = {
+  name: "list_payees",
+  description:
+    "List payees (lowercased merchant, else description) with total outflow and inflow, transaction count, date range, how their categories were set (manual = by the user, unreviewed = AI / earlier review / bank, lastChoice = copied from the user's last pick, needs = none), their current categories with counts, the always-review flag and the user's note. Biggest money first. show: attention (has unreviewed or uncategorized, not always-review) | done | review (always-review payees) | all. since: YYYY-MM-DD.",
+  schema: z
+    .object({
+      show: z.enum(["attention", "done", "review", "all"]).nullish(),
+      since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
+      search: z.string().max(120).nullish(),
+      limit: z.number().int().min(1).max(500).nullish(),
+      offset: z.number().int().min(0).nullish(),
+    })
+    .strict(),
+  execute: async ({ show, since, search, limit, offset }, { userId }) =>
+    listPayees(userId, { show: show ?? "attention", since, search, limit: limit ?? 50, offset: offset ?? 0 }),
+};
+
+const categorizePayeeTool: FinanceTool = {
+  name: "categorize_payee",
+  mutates: true,
+  description:
+    "Write tool: set a category and optional subcategory (from list_categories) on EVERY transaction of a payee, as the user's own choice; it also becomes the payee's default for new transactions unless the payee is always-review. Only do this when the user has said what the payee's category is. `payee` is the key from list_payees.",
+  schema: z
+    .object({
+      payee: z.string().min(1).max(500),
+      category: z.string().min(1).max(64),
+      subcategory: z.string().min(1).max(64).nullish(),
+    })
+    .strict(),
+  execute: async ({ payee, category, subcategory }, { userId }) => categorizePayee(userId, payee, category, subcategory ?? null),
 };
 
 const editCategories: FinanceTool = {
@@ -2284,6 +2330,8 @@ export const financeTools: FinanceTool[] = [
   editCategories,
   setAiCategorizationTool,
   setPayeeReview,
+  listPayeesTool,
+  categorizePayeeTool,
   getInsights,
   setAccountGroup,
   setAccountHeldFor,

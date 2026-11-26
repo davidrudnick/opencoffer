@@ -222,7 +222,7 @@ The LLM writes the commentary; finance totals come from deterministic database-b
 
 ### Token access levels
 
-Tokens are minted **read-only** by default. A read-only token cannot call the tools that change stored data (`set_transaction_category`, `bulk_set_category_by_merchant`, `run_categorization`, `import_transactions`, `edit_categories`, `set_ai_categorization`, `set_payee_review`, `set_account_group`, `set_account_held_for`, `remember`, `forget`) — the server rejects them and omits them from `tools/list` entirely, so a connected agent never sees they exist.
+Tokens are minted **read-only** by default. A read-only token cannot call the tools that change stored data (`set_transaction_category`, `bulk_set_category_by_merchant`, `run_categorization`, `import_transactions`, `edit_categories`, `set_ai_categorization`, `set_payee_review`, `categorize_payee`, `set_account_group`, `set_account_held_for`, `remember`, `forget`) — the server rejects them and omits them from `tools/list` entirely, so a connected agent never sees they exist.
 
 Choose **Read & write** in Settings → MCP when you want an agent to be able to fix categories, backfill historical transactions from statements, or keep long-term memories. Tokens created before access levels existed remain read-only; issue a new token if one of your agents needs write access.
 

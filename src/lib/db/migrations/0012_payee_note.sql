@@ -1,0 +1,1 @@
+ALTER TABLE "payee_settings" ADD COLUMN "note" text;

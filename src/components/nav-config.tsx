@@ -14,6 +14,7 @@ import {
   Gem,
   Receipt,
   Tags,
+  Store,
 } from "lucide-react";
 
 export type NavItem = {
@@ -26,6 +27,7 @@ export type NavItem = {
 export const WORKSPACE_NAV: NavItem[] = [
   { href: "/dashboard", label: "Overview", Icon: LayoutDashboard },
   { href: "/dashboard/transactions", label: "Transactions", Icon: Receipt },
+  { href: "/dashboard/payees", label: "Payees", Icon: Store },
   { href: "/dashboard/charts", label: "Charts", Icon: PieChart },
   { href: "/chat", label: "Chat", Icon: MessageSquare },
   { href: "/dashboard/subscriptions", label: "Recurring", Icon: Repeat },

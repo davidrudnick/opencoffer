@@ -273,7 +273,8 @@ export const transactions = pgTable(
     aiConfidence: numeric("ai_confidence", { precision: 4, scale: 3 }),
     /** When the AI last classified this row. Null = not yet processed. */
     aiClassifiedAt: timestamp("ai_classified_at", { mode: "date" }),
-    /** Who filled ai_category: "ai" (the model, or a copy of an earlier AI pick)
+    /** Who filled ai_category: "ai" (the model, or a copy of an earlier AI pick),
+     *  "review" (labels from an earlier one-off review, not yet confirmed by you)
      *  or "payee" (the payee's last manual category). Null when unset. */
     autoCategorySource: text("auto_category_source"),
     /** User-set category that overrides both AI and raw. */
@@ -335,6 +336,8 @@ export const payeeSettings = pgTable(
     scopeId: text("scope_id").notNull(),
     payeeKey: text("payee_key").notNull(),
     alwaysReview: boolean("always_review").notNull().default(false),
+    /** What this payee is, in your words (shown on the payee review page). */
+    note: text("note"),
     updatedAt: timestamp("updated_at", { mode: "date" }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex("payee_settings_scope_key_idx").on(t.scopeId, t.payeeKey)],

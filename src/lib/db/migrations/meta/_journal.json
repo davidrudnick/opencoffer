@@ -85,6 +85,13 @@
       "when": 1795664937036,
       "tag": "0011_manual_categorization",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1795665751998,
+      "tag": "0012_payee_note",
+      "breakpoints": true
     }
   ]
 }
