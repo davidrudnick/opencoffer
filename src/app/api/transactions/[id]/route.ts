@@ -50,6 +50,9 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
     if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: 400 });
     values.overrideCategory = resolved.category;
     values.overrideSubcategory = resolved.subcategory;
+    // A manual category decides transfer status: "Not counted"-kind categories are transfers.
+    const tree = await getTaxonomy(session.user.id);
+    values.overrideIsTransfer = tree.find((c) => c.name === resolved.category)?.kind === "transfer";
   }
   await db
     .update(transactions)

@@ -870,6 +870,22 @@ test("mcp tool integration", { skip: !ENABLED ? "run via scripts/test-mcp.mjs" :
     const later = await tx("BRAND NEW PLACE", 0);
     await categorizeUncategorized(mu.id);
     assert.equal((await get(later.id)).aiCategory, "Food", "the payee's new default applies");
+
+    // A manual category decides transfer status, whatever the bank feed guessed.
+    const ins = await tx("LIFE INS CO EDI PYMNTS TRANSFER", 3, { isTransfer: true });
+    await call("categorize_payee", { payee: "life ins co edi pymnts transfer", category: "Insurance", subcategory: "Life" }, mu.id);
+    assert.equal((await get(ins.id)).overrideIsTransfer, false, "a non-transfer category clears the feed's transfer guess");
+    const spent: Array<{ category: string }> = await call("get_spending_by_category", { days: 30, groupBy: "total", kind: "consumption" }, mu.id);
+    assert.ok(spent.some((r) => r.category === "Insurance"), "so it counts as spending");
+    await call("edit_categories", { action: "set_kind", category: "Insurance", kind: "transfer" }, mu.id);
+    assert.equal((await get(ins.id)).overrideIsTransfer, true, "changing a category's kind carries through to its transactions");
+    await call("edit_categories", { action: "set_kind", category: "Insurance", kind: "spending" }, mu.id);
+    assert.equal((await get(ins.id)).overrideIsTransfer, false);
+    const card = await tx("PAYMENT THANK YOU", 2, { amount: "50" });
+    await call("set_transaction_category", { transactionId: card.id, category: "Not counted", subcategory: "Card payment" }, mu.id);
+    assert.equal((await get(card.id)).overrideIsTransfer, true, "Not counted categories are transfers");
+    await call("set_transaction_category", { transactionId: card.id, category: null }, mu.id);
+    assert.equal((await get(card.id)).overrideIsTransfer, null, "clearing the category clears the manual flag too");
   });
 
   await t.test("every registered tool was exercised", () => {

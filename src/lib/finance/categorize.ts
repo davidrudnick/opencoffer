@@ -251,7 +251,10 @@ export async function categorizeUncategorized(
       needModel.push(row);
       continue;
     }
-    const newIsTransfer = row.isTransfer || hit.is_transfer;
+    // Copying your manual choice copies its transfer status too: only "transfer"-kind
+    // categories are transfers. (With AI on, keep the older never-un-flag behavior.)
+    const kind = choices.find((c) => c.name === hit.category)?.kind;
+    const newIsTransfer = !aiOn && kind ? kind === "transfer" : row.isTransfer || hit.is_transfer;
     if (!row.isTransfer && newIsTransfer) report.flippedToTransfer++;
     await db
       .update(transactions)

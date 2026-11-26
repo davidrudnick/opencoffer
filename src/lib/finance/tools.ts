@@ -1783,14 +1783,18 @@ const setTransactionCategory: FinanceTool = {
     .strict(),
   execute: async ({ transactionId, category, subcategory }, { userId }) => {
     const ids = await householdUserIds(userId);
-    let values: { overrideCategory: string | null; overrideSubcategory: string | null } = {
+    // Clearing the manual category also clears the manual transfer flag that came with it.
+    let values: { overrideCategory: string | null; overrideSubcategory: string | null; overrideIsTransfer: boolean | null } = {
       overrideCategory: null,
       overrideSubcategory: null,
+      overrideIsTransfer: null,
     };
     if (category != null) {
-      const resolved = resolveCategory(await getTaxonomy(userId), category, subcategory);
+      const tree = await getTaxonomy(userId);
+      const resolved = resolveCategory(tree, category, subcategory);
       if (!resolved.ok) return { ok: false, error: resolved.error };
-      values = { overrideCategory: resolved.category, overrideSubcategory: resolved.subcategory };
+      const isTransfer = tree.find((c) => c.name === resolved.category)?.kind === "transfer";
+      values = { overrideCategory: resolved.category, overrideSubcategory: resolved.subcategory, overrideIsTransfer: isTransfer };
     }
     const r = await db
       .update(transactions)
@@ -1815,11 +1819,13 @@ const bulkSetCategoryByMerchant: FinanceTool = {
     .strict(),
   execute: async ({ matchSubstring, category, subcategory }, { userId }) => {
     const ids = await householdUserIds(userId);
-    const resolved = resolveCategory(await getTaxonomy(userId), category, subcategory);
+    const tree = await getTaxonomy(userId);
+    const resolved = resolveCategory(tree, category, subcategory);
     if (!resolved.ok) return { ok: false, error: resolved.error };
+    const isTransfer = tree.find((c) => c.name === resolved.category)?.kind === "transfer";
     const r = await db
       .update(transactions)
-      .set({ overrideCategory: resolved.category, overrideSubcategory: resolved.subcategory })
+      .set({ overrideCategory: resolved.category, overrideSubcategory: resolved.subcategory, overrideIsTransfer: isTransfer })
       .where(
         and(
           inArray(transactions.userId, ids),

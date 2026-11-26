@@ -130,6 +130,28 @@ export async function categoryUsage(userId: string): Promise<Array<{ category: s
   return rows;
 }
 
+/**
+ * A manual category decides whether a transaction is a transfer: categories of
+ * kind "transfer" (Not counted) are, everything else is not. The bank feed's own
+ * transfer guess is overridden, so a payee you file as Insurance is never left
+ * out of totals because the feed once guessed "transfer". Run after any change
+ * to manual categories or to a category's kind.
+ */
+export async function syncTransferFlags(userId: string): Promise<number> {
+  const scopeId = await categoryScopeId(userId);
+  const ids = await householdUserIds(userId);
+  await ensureTaxonomy(scopeId);
+  const res = await db.execute(sql`
+    update transactions t set override_is_transfer = (c.kind = 'transfer')
+    from categories c
+    where t.user_id in (${sql.join(ids.map((i) => sql`${i}`), sql`, `)})
+      and t.override_category is not null
+      and c.scope_id = ${scopeId} and c.parent_id is null and c.name = t.override_category
+      and coalesce(t.override_is_transfer, t.is_transfer, false) is distinct from (c.kind = 'transfer')
+  `);
+  return res.rowCount ?? 0;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Editing                                                                    */
 /* ------------------------------------------------------------------------- */
@@ -242,6 +264,7 @@ export async function renameCategory(userId: string, id: string, newName: string
     if (target) return mergeInto(userId, id, { category: target.name, subcategory: null });
     const n = await remap(ids, { cat: found.category.name, sub: null }, { cat: name, sub: undefined });
     await db.update(categories).set({ name, updatedAt: new Date() }).where(eq(categories.id, id));
+    await syncTransferFlags(userId);
     return { ok: true, message: `Renamed ${found.category.name} to ${name}.`, updatedTransactions: n };
   }
   if (name === found.sub.name) return { ok: true, message: "No change." };
@@ -258,6 +281,7 @@ export async function setCategoryKind(userId: string, id: string, kind: Category
   if (!c) return { ok: false, error: "Only a top-level category has a kind." };
   await db.update(categories).set({ kind, updatedAt: new Date() })
     .where(and(eq(categories.scopeId, scopeId), sql`(${categories.id} = ${id} or ${categories.parentId} = ${id})`));
+  await syncTransferFlags(userId);
   return { ok: true, message: `${c.name} now counts as ${KIND_LABELS[kind].toLowerCase()}.` };
 }
 
@@ -303,6 +327,7 @@ export async function mergeInto(
     n += await remap(ids, { cat: found.category.name, sub: null }, { cat: to.category, sub: to.subcategory });
   }
   await db.delete(categories).where(eq(categories.id, id));
+  await syncTransferFlags(userId);
   return { ok: true, message: `Moved ${fromLabel} into ${toLabel} and removed it.`, updatedTransactions: n };
 }
 
@@ -320,6 +345,7 @@ export async function reassignUnlisted(
   const to = resolveCategory(tree, target.category, target.subcategory);
   if (!to.ok) return to;
   const n = await remap(ids, { cat: name, sub: null }, { cat: to.category, sub: to.subcategory });
+  await syncTransferFlags(userId);
   return { ok: true, message: `Moved "${name}" to ${to.subcategory ? `${to.category} › ${to.subcategory}` : to.category}.`, updatedTransactions: n };
 }
 

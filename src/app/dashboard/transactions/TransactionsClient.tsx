@@ -1207,6 +1207,9 @@ function EditModal({
             onChange={(c, sc) => {
               setCat(c);
               setSub(sc);
+              // A category's kind decides transfer status; "Automatic" goes back to the bank's guess.
+              const kind = categories.find((x) => x.name === c)?.kind;
+              setXfer(kind ? kind === "transfer" : row.isTransfer);
             }}
           />
           <label className="block">
@@ -1226,10 +1229,14 @@ function EditModal({
             <input
               type="checkbox"
               checked={xfer}
+              disabled={Boolean(cat)}
               onChange={(e) => setXfer(e.target.checked)}
               className="h-5 w-5 accent-[hsl(var(--md-primary))]"
             />
-            <span className="body-m">Treat as transfer (exclude from spend/income totals)</span>
+            <span className="body-m">
+              Treat as transfer (exclude from spend/income totals)
+              {cat && <span className="body-s block text-on-surface-variant">Set by the category: only Not counted categories are transfers.</span>}
+            </span>
           </label>
           <label className="flex items-start gap-2">
             <input

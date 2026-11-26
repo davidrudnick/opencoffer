@@ -178,9 +178,11 @@ export async function categorizePayee(
   const resolved = resolveCategory(await getTaxonomy(userId), category, subcategory);
   if (!resolved.ok) return resolved;
   const ids = await householdUserIds(userId);
+  const tree = await getTaxonomy(userId);
+  const isTransfer = tree.find((c) => c.name === resolved.category)?.kind === "transfer";
   const r = await db
     .update(transactions)
-    .set({ overrideCategory: resolved.category, overrideSubcategory: resolved.subcategory })
+    .set({ overrideCategory: resolved.category, overrideSubcategory: resolved.subcategory, overrideIsTransfer: isTransfer })
     .where(and(inArray(transactions.userId, ids), sql`${payeeKeySQL()} = ${key.trim().toLowerCase()}`))
     .returning({ id: transactions.id });
   return { ok: true, updated: r.length, category: resolved.category, subcategory: resolved.subcategory };
