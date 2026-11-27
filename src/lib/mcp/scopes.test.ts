@@ -20,6 +20,8 @@ test("every tool that changes stored data is flagged as mutating", () => {
     "set_ai_categorization",
     "set_payee_review",
     "categorize_payee",
+    "edit_trips",
+    "set_transaction_trip",
     "set_account_group",
     "set_account_held_for",
     "remember",

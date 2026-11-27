@@ -1,13 +1,14 @@
 import { auth } from "@/auth";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db/client";
-import { transactions, financialAccounts, categoryRules } from "@/lib/db/schema";
+import { transactions, financialAccounts, categoryRules, trips } from "@/lib/db/schema";
 import { count, desc, eq, inArray } from "drizzle-orm";
 import { AppBar } from "@/components/AppBar";
 import { householdUserIds } from "@/lib/household";
 import { parseTransactionFilters, transactionWhere } from "@/lib/finance/transactionFilters";
 import { getTaxonomy } from "@/lib/finance/taxonomy";
 import { alwaysReviewKeys, payeeKey } from "@/lib/finance/payees";
+import { categoryScopeId } from "@/lib/finance/taxonomy";
 import { TransactionsClient } from "./TransactionsClient";
 
 export const dynamic = "force-dynamic";
@@ -34,8 +35,9 @@ export default async function TransactionsPage({
   const page = Math.max(1, Number(query.get("page") ?? "1") || 1);
   const where = await transactionWhere(userId, filters);
   const ids = await householdUserIds(userId);
+  const scopeId = await categoryScopeId(userId);
 
-  const [rows, [countRow], accounts, rules, taxonomy, reviewKeys] = await Promise.all([
+  const [rows, [countRow], accounts, rules, taxonomy, reviewKeys, tripRows] = await Promise.all([
     db
       .select({
         id: transactions.id,
@@ -54,6 +56,8 @@ export default async function TransactionsPage({
         overrideIsTransfer: transactions.overrideIsTransfer,
         isRecurring: transactions.isRecurring,
         userNotes: transactions.userNotes,
+        tripId: transactions.tripId,
+        tripName: trips.name,
         pending: transactions.pending,
         currency: transactions.isoCurrencyCode,
         accountId: financialAccounts.id,
@@ -63,6 +67,7 @@ export default async function TransactionsPage({
       })
       .from(transactions)
       .leftJoin(financialAccounts, eq(financialAccounts.id, transactions.accountId))
+      .leftJoin(trips, eq(trips.id, transactions.tripId))
       .where(where)
       .orderBy(desc(transactions.date), desc(transactions.id))
       .limit(PAGE_SIZE)
@@ -90,12 +95,17 @@ export default async function TransactionsPage({
       .orderBy(desc(categoryRules.createdAt)),
     getTaxonomy(userId),
     alwaysReviewKeys(userId),
+    db
+      .select({ id: trips.id, name: trips.name, startDate: trips.startDate })
+      .from(trips)
+      .where(eq(trips.scopeId, scopeId))
+      .orderBy(desc(trips.startDate), trips.name),
   ]);
 
   const total = countRow?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const hasFilters = Boolean(
-    filters.search || filters.accountId || filters.category || filters.subcategory || filters.status || filters.startDate || filters.endDate,
+    filters.search || filters.accountId || filters.category || filters.subcategory || filters.status || filters.startDate || filters.endDate || filters.trip,
   );
 
   return (
@@ -133,7 +143,9 @@ export default async function TransactionsPage({
             status: filters.status ?? "",
             startDate: filters.startDate ?? "",
             endDate: filters.endDate ?? "",
+            trip: filters.trip ?? "",
           }}
+          trips={tripRows.map((x) => ({ id: x.id, name: x.name }))}
           page={page}
           pageCount={pageCount}
           total={total}

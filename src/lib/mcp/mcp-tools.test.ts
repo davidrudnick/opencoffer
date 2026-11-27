@@ -888,6 +888,82 @@ test("mcp tool integration", { skip: !ENABLED ? "run via scripts/test-mcp.mjs" :
     assert.equal((await get(card.id)).overrideIsTransfer, null, "clearing the category clears the manual flag too");
   });
 
+  await t.test("trips: household-wide, tag any category, totals net of refunds", async () => {
+    const [ta] = await db
+      .insert(s.financialAccounts)
+      .values({ userId: u2.id, externalAccountId: "trip-ext-1", name: "Trip Card (4242)", type: "credit", accountGroup: "credit", currentBalance: "0", source: "simplefin" })
+      .returning();
+    const at = (iso: string) => new Date(`${iso}T15:00:00.000Z`);
+    const tx = async (name: string, iso: string, amount: string, extra: Partial<typeof s.transactions.$inferInsert> = {}) => {
+      const [row] = await db
+        .insert(s.transactions)
+        .values({ accountId: ta.id, userId: u2.id, externalTxId: `trip-${Math.random()}`, date: at(iso), amount, name, ...extra })
+        .returning();
+      return row;
+    };
+    const flight = await tx("UNITED AIRLINES TICKET", "2023-01-05", "-400", { overrideCategory: "Travel", overrideSubcategory: "Flights" });
+    const dinner = await tx("ZZTRIP BISTRO", "2023-03-11", "-80", { overrideCategory: "Food", overrideSubcategory: "Restaurants & takeout" });
+    const museum = await tx("ZZTRIP MUSEUM", "2023-03-12", "-30", { aiCategory: "Fun & subscriptions", autoCategorySource: "ai" });
+    const refund = await tx("ZZTRIP MUSEUM REFUND", "2023-03-13", "10", { aiCategory: "Fun & subscriptions", autoCategorySource: "ai" });
+    const payment = await tx("ZZTRIP CARD PAYMENT", "2023-03-12", "200", { isTransfer: true });
+    const outside = await tx("ZZTRIP AFTER", "2023-03-20", "-50");
+
+    // u1 creates the trip; u2 (same household) sees it; names are unique per household.
+    const made: { ok: boolean; trip: { id: string } } = await call("edit_trips", { action: "add", name: "2023-03 Test City", startDate: "2023-03-11", endDate: "2023-03-12" }, u1.id);
+    assert.equal(made.ok, true);
+    const dup: { ok: boolean } = await call("edit_trips", { action: "add", name: "2023-03 test city" }, u2.id);
+    assert.equal(dup.ok, false, "trip names are unique in a household, ignoring case");
+    const backwards: { ok: boolean } = await call("edit_trips", { action: "add", name: "Backwards", startDate: "2023-03-12", endDate: "2023-03-11" }, u1.id);
+    assert.equal(backwards.ok, false, "a trip can't end before it starts");
+
+    // Candidates: the trip's dates ±1 day, from any household member's accounts.
+    type Detail = { id: string; spend: number; count: number; byCategory: Array<{ category: string; spend: number }>; transactions: Array<{ id: string }>; candidates: Array<{ id: string }> };
+    const cand: Detail = await call("list_trips", { trip: "2023-03 Test City", candidates: true }, u2.id);
+    const candIds = cand.candidates.map((x) => x.id);
+    for (const r of [dinner, museum, refund, payment]) assert.ok(candIds.includes(r.id), "in-window charge suggested");
+    assert.ok(!candIds.includes(outside.id), "charges after the window aren't suggested");
+    assert.ok(!candIds.includes(flight.id), "flights booked months ahead need a search");
+    const searched: Detail = await call("list_trips", { trip: made.trip.id, search: "united airlines" }, u1.id);
+    assert.deepEqual(searched.candidates.map((x) => x.id), [flight.id], "search reaches any date");
+
+    // Outsiders can neither see nor tag.
+    const outsider: { trips: unknown[] } = await call("list_trips", {}, u3.id);
+    assert.equal(outsider.trips.length, 0);
+    const refusedTag: { ok: boolean } = await call("set_transaction_trip", { trip: "2023-03 Test City", transactionIds: [dinner.id] }, u3.id);
+    assert.equal(refusedTag.ok, false, "another household's trip is invisible");
+
+    const tagged: { ok: boolean; updated: number } = await call(
+      "set_transaction_trip",
+      { trip: "2023-03 Test City", transactionIds: [flight.id, dinner.id, museum.id, refund.id, payment.id] },
+      u1.id,
+    );
+    assert.deepEqual([tagged.ok, tagged.updated], [true, 5]);
+    const { trips: list }: { trips: Detail[] } = await call("list_trips", {}, u2.id);
+    const trip = list.find((x) => x.id === made.trip.id)!;
+    assert.equal(trip.count, 5);
+    near(trip.spend, 400 + 80 + 30 - 10, "trip total: money out minus refunds, transfers left out");
+    near(trip.byCategory.find((c) => c.category === "Travel")!.spend, 400, "flights count");
+    near(trip.byCategory.find((c) => c.category === "Food")!.spend, 80, "and meals outside Travel");
+
+    // Transaction list filter by trip.
+    const { transactionWhere } = await import("@/lib/finance/transactionFilters");
+    const byTrip = await db.select({ id: s.transactions.id }).from(s.transactions)
+      .leftJoin(s.financialAccounts, eq(s.financialAccounts.id, s.transactions.accountId))
+      .where(await transactionWhere(u1.id, { trip: made.trip.id }));
+    assert.equal(byTrip.length, 5);
+
+    // Clearing a tag, renaming, and deleting (which only untags).
+    await call("set_transaction_trip", { trip: null, transactionIds: [payment.id] }, u1.id);
+    const renamed: { ok: boolean } = await call("edit_trips", { action: "update", trip: made.trip.id, name: "2023-03 Renamed", endDate: null }, u2.id);
+    assert.equal(renamed.ok, true);
+    const detail: Detail = await call("list_trips", { trip: "2023-03 renamed" }, u1.id);
+    assert.equal(detail.transactions.length, 4);
+    const del: { ok: boolean; untagged: number } = await call("edit_trips", { action: "delete", trip: "2023-03 Renamed" }, u1.id);
+    assert.deepEqual([del.ok, del.untagged], [true, 4]);
+    const [d1] = await db.select().from(s.transactions).where(eq(s.transactions.id, dinner.id));
+    assert.deepEqual([d1.tripId, d1.overrideCategory], [null, "Food"], "deleting a trip keeps the categories");
+  });
+
   await t.test("every registered tool was exercised", () => {
     const missing = financeTools.map((x) => x.name).filter((n) => !called.has(n));
     assert.deepEqual(missing, [], `uncovered tools: ${missing.join(", ")}`);

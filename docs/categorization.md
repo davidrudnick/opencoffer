@@ -93,3 +93,16 @@ personal-finance volumes (well under $0.10/month) for every model tested.
 preserving manual overrides. With the cache this is cheap: overridden
 merchants re-seed the cache immediately, and each pass's classifications
 feed the next pass's lookups.
+
+## Trips
+
+A transaction can be tagged with one trip (for example "2026-11 NYC"), whatever
+its category, so flights and lodging sit alongside the meals, outings and
+shopping from the same trip. The **Trips** page lists every trip with its total
+(money out minus refunds; transfers and card payments are left out) and a
+category breakdown. On a trip's page, give it start and end dates to see that
+week's charges (a day either side) and tag them in one step, or search any date
+for things booked ahead. A transaction's edit panel has a Trip picker, and the
+Transactions page can filter by trip. Deleting a trip only removes the tag.
+MCP: `list_trips` (totals, tagged transactions, candidates), `edit_trips`,
+`set_transaction_trip`.

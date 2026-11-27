@@ -6,6 +6,7 @@ import { auth } from "@/auth";
 import { db } from "@/lib/db/client";
 import { transactions } from "@/lib/db/schema";
 import { getTaxonomy, resolveCategory } from "@/lib/finance/taxonomy";
+import { setTransactionsTrip } from "@/lib/finance/trips";
 
 const patch = z.object({
   overrideCategory: z.string().max(64).nullable().optional(),
@@ -14,6 +15,8 @@ const patch = z.object({
   overrideIsTransfer: z.boolean().nullable().optional(),
   userNotes: z.string().max(500).nullable().optional(),
   isRecurring: z.boolean().optional(),
+  /** The trip this transaction belongs to; null clears it. */
+  tripId: z.string().uuid().nullable().optional(),
 });
 
 const FINANCE_PATHS = [
@@ -22,6 +25,7 @@ const FINANCE_PATHS = [
   "/dashboard/subscriptions",
   "/dashboard/investments",
   "/dashboard/transactions",
+  "/dashboard/trips",
 ];
 
 function revalidateFinancePaths() {
@@ -34,7 +38,11 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
   if (!session?.user?.id) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const parsed = patch.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "bad request" }, { status: 400 });
-  const values = { ...parsed.data };
+  const { tripId, ...values } = parsed.data;
+  if (tripId !== undefined) {
+    const r = await setTransactionsTrip(session.user.id, tripId, [id]);
+    if (!r.ok) return NextResponse.json({ error: r.error }, { status: 400 });
+  }
   if (values.overrideCategory === null) {
     // Clearing the manual category falls back to the AI's category and subcategory.
     values.overrideSubcategory = null;
@@ -54,7 +62,7 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
     const tree = await getTaxonomy(session.user.id);
     values.overrideIsTransfer = tree.find((c) => c.name === resolved.category)?.kind === "transfer";
   }
-  await db
+  if (Object.keys(values).length > 0) await db
     .update(transactions)
     .set(values)
     .where(and(eq(transactions.id, id), eq(transactions.userId, session.user.id)));

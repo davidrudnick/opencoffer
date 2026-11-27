@@ -37,6 +37,7 @@ import {
   type SpendingKind,
 } from "@/lib/finance/display";
 import { categorizeUncategorized, recategorizeAll } from "@/lib/finance/categorize";
+import { createTrip, deleteTrip, getTrip, listTrips, resolveTrip, setTransactionsTrip, tripCandidates, updateTrip } from "@/lib/finance/trips";
 import { backfillNetWorth } from "@/lib/finance/netWorthBackfill";
 import { snapshotNetWorthForUser } from "@/lib/finance/netWorthSnapshot";
 import { listRealAssetsForUser } from "@/lib/real-assets/data";
@@ -398,6 +399,7 @@ const searchTransactions: FinanceTool = {
       subcategory: effectiveSubcategory(t),
       isTransfer: t.overrideIsTransfer ?? t.isTransfer,
       pending: t.pending,
+      tripId: t.tripId,
     }));
     return {
       total,
@@ -2257,6 +2259,87 @@ const categorizePayeeTool: FinanceTool = {
   execute: async ({ payee, category, subcategory }, { userId }) => categorizePayee(userId, payee, category, subcategory ?? null),
 };
 
+const listTripsTool: FinanceTool = {
+  name: "list_trips",
+  description:
+    "List the household's trips (e.g. \"2026-11 NYC\") with start/end dates, number of tagged transactions, total spend (money out minus refunds, transfers excluded; positive = spent) and spend by category › subcategory. Pass `trip` (id or exact name) to also get that trip's tagged transactions; add `candidates: true` to get transactions from the trip's dates ±1 day (or matching `search` across all dates) so you can propose which to tag.",
+  schema: z
+    .object({
+      trip: z.string().min(1).max(120).nullish(),
+      candidates: z.boolean().nullish(),
+      search: z.string().min(1).max(120).nullish(),
+    })
+    .strict(),
+  execute: async ({ trip, candidates, search }, { userId }) => {
+    if (!trip) return { trips: await listTrips(userId) };
+    const found = await resolveTrip(userId, trip);
+    if (!found) return { ok: false, error: `No trip called “${trip}”. Use list_trips to see them.` };
+    const detail = await getTrip(userId, found.id);
+    if (!candidates && !search) return detail;
+    const c = await tripCandidates(userId, found.id, { search });
+    return { ...detail, candidates: c.ok ? c.transactions.filter((x) => x.tripId !== found.id) : [], candidateWindow: c.ok ? c.window : null };
+  },
+};
+
+const editTripsTool: FinanceTool = {
+  name: "edit_trips",
+  mutates: true,
+  description:
+    "Write tool: manage trips. action='add' creates a trip (name required, e.g. \"2026-11 NYC\"; startDate/endDate YYYY-MM-DD optional). action='update' changes a trip's name, dates or notes (`trip` = id or exact name; pass null to clear a date). action='delete' removes a trip; its transactions keep their categories and just lose the tag. Only do this when the user asked for the trip.",
+  schema: z
+    .object({
+      action: z.enum(["add", "update", "delete"]),
+      trip: z.string().min(1).max(120).nullish(),
+      name: z.string().min(1).max(80).nullish(),
+      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
+      endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
+      notes: z.string().max(500).nullish(),
+    })
+    .strict(),
+  execute: async ({ action, trip, name, startDate, endDate, notes }, { userId }) => {
+    if (action === "add") {
+      if (!name) return { ok: false, error: "add needs name." };
+      return createTrip(userId, { name, startDate: startDate ?? null, endDate: endDate ?? null, notes: notes ?? null });
+    }
+    if (!trip) return { ok: false, error: `${action} needs trip (id or name).` };
+    const found = await resolveTrip(userId, trip);
+    if (!found) return { ok: false, error: `No trip called “${trip}”.` };
+    if (action === "delete") return deleteTrip(userId, found.id);
+    const input: { name?: string; startDate?: string | null; endDate?: string | null; notes?: string | null } = {};
+    if (name != null) input.name = name;
+    if (startDate !== undefined) input.startDate = startDate;
+    if (endDate !== undefined) input.endDate = endDate;
+    if (notes !== undefined) input.notes = notes;
+    if (Object.keys(input).length === 0) return { ok: false, error: "update needs name, startDate, endDate or notes." };
+    return updateTrip(userId, found.id, input);
+  },
+};
+
+const setTransactionTripTool: FinanceTool = {
+  name: "set_transaction_trip",
+  mutates: true,
+  description:
+    "Write tool: tag transactions with a trip (any category — meals, outings and shopping on the trip count too), or clear the tag with trip=null. `trip` is a trip id or exact name from list_trips; transactionIds come from search_transactions, get_recent_transactions or list_trips candidates. A transaction belongs to at most one trip; tagging moves it. Only tag what the user confirmed belongs to the trip.",
+  schema: z
+    .object({
+      trip: z.string().min(1).max(120).nullable(),
+      transactionIds: z.array(z.string().uuid()).min(1).max(500),
+    })
+    .strict(),
+  execute: async ({ trip, transactionIds }, { userId }) => {
+    let tripId: string | null = null;
+    let tripName: string | null = null;
+    if (trip) {
+      const found = await resolveTrip(userId, trip);
+      if (!found) return { ok: false, error: `No trip called “${trip}”. Create it with edit_trips first.` };
+      tripId = found.id;
+      tripName = found.name;
+    }
+    const r = await setTransactionsTrip(userId, tripId, transactionIds);
+    return r.ok ? { ...r, trip: tripName } : r;
+  },
+};
+
 const editCategories: FinanceTool = {
   name: "edit_categories",
   mutates: true,
@@ -2338,6 +2421,9 @@ export const financeTools: FinanceTool[] = [
   setPayeeReview,
   listPayeesTool,
   categorizePayeeTool,
+  listTripsTool,
+  editTripsTool,
+  setTransactionTripTool,
   getInsights,
   setAccountGroup,
   setAccountHeldFor,

@@ -11,6 +11,7 @@ import {
   numeric,
   uuid,
   unique,
+  date,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import type { AdapterAccountType } from "next-auth/adapters";
@@ -287,12 +288,41 @@ export const transactions = pgTable(
     isRecurring: boolean("is_recurring").notNull().default(false),
     /** monthly | weekly | biweekly | quarterly | annual | other */
     recurrenceCadence: text("recurrence_cadence"),
+    /** The trip this transaction belongs to (see trips), whatever its category. */
+    tripId: uuid("trip_id").references((): AnyPgColumn => trips.id, { onDelete: "set null" }),
   },
   (t) => [
     uniqueIndex("transactions_ext_id_idx").on(t.accountId, t.externalTxId),
+    index("transactions_trip_idx").on(t.tripId),
     index("transactions_user_date_idx").on(t.userId, t.date),
     index("transactions_account_date_idx").on(t.accountId, t.date),
   ],
+);
+
+/* ---------- Trips ---------- */
+
+/**
+ * Trips the household tags transactions with, e.g. "2026-11 NYC". A transaction
+ * can belong to one trip whatever its category, so a trip's total covers flights
+ * and lodging as well as the meals, outings and shopping along the way.
+ *
+ * scope_id is the household id, or the user id for someone not in a household.
+ * start_date/end_date (YYYY-MM-DD) are optional; they drive the list of
+ * suggested transactions on the trip's page.
+ */
+export const trips = pgTable(
+  "trips",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    scopeId: text("scope_id").notNull(),
+    name: text("name").notNull(),
+    startDate: date("start_date", { mode: "string" }),
+    endDate: date("end_date", { mode: "string" }),
+    notes: text("notes"),
+    createdAt: timestamp("created_at", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("trips_scope_name_idx").on(t.scopeId, t.name)],
 );
 
 /* ---------- Category list (two levels) ---------- */

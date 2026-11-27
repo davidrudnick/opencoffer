@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { DataTable, Th, Td, Tr, Thead } from "@/components/DataTable";
 import { formatDate } from "@/lib/utils";
@@ -40,6 +41,8 @@ type Row = {
   overrideIsTransfer: boolean | null;
   isRecurring: boolean;
   userNotes: string | null;
+  tripId: string | null;
+  tripName: string | null;
   pending: boolean;
   accountId: string | null;
   currency: string | null;
@@ -71,6 +74,8 @@ type AccountOption = {
 /** The household's category list as the page needs it: names and subcategories. */
 export type CategoryOption = { name: string; kind: string; subcategories: string[] };
 
+export type TripOption = { id: string; name: string };
+
 export type Filters = {
   search: string;
   accountId: string;
@@ -79,6 +84,8 @@ export type Filters = {
   status: string;
   startDate: string;
   endDate: string;
+  /** Trip id, "none", or "" for any. */
+  trip: string;
 };
 
 const SEARCH_DEBOUNCE_MS = 350;
@@ -89,6 +96,7 @@ export function TransactionsClient({
   accounts,
   categories,
   filters,
+  trips,
   page,
   pageCount,
   total,
@@ -98,6 +106,7 @@ export function TransactionsClient({
   accounts: AccountOption[];
   categories: CategoryOption[];
   filters: Filters;
+  trips: TripOption[];
   page: number;
   pageCount: number;
   total: number;
@@ -130,6 +139,7 @@ export function TransactionsClient({
       if (merged.status) params.set("status", merged.status);
       if (merged.startDate) params.set("startDate", merged.startDate);
       if (merged.endDate) params.set("endDate", merged.endDate);
+      if (merged.trip) params.set("trip", merged.trip);
       // Any filter change resets to page 1 unless the caller asked for a page.
       const resetPage = next.page === undefined && Object.keys(next).length > 0;
       const target = resetPage ? 1 : merged.page;
@@ -168,7 +178,7 @@ export function TransactionsClient({
   }, [queryFor]);
 
   const hasFilters = Boolean(
-    filters.search || filters.accountId || filters.category || filters.subcategory || filters.status || filters.startDate || filters.endDate,
+    filters.search || filters.accountId || filters.category || filters.subcategory || filters.status || filters.startDate || filters.endDate || filters.trip,
   );
 
   const toggleRule = async (rule: Rule) => {
@@ -337,6 +347,24 @@ export function TransactionsClient({
               <option value="manual">Set by you</option>
             </select>
           </div>
+          {(trips.length > 0 || filters.trip) && (
+            <div className="w-full sm:w-52">
+              <select
+                value={filters.trip}
+                onChange={(e) => applyFilters({ trip: e.target.value })}
+                aria-label="Filter by trip"
+                className="tf"
+              >
+                <option value="">Any trip</option>
+                <option value="none">Not on a trip</option>
+                {trips.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {filters.category && (categories.find((c) => c.name === filters.category)?.subcategories.length ?? 0) > 0 && (
             <div className="w-full sm:w-52">
               <select
@@ -543,6 +571,7 @@ export function TransactionsClient({
         <EditModal
           row={editing}
           categories={categories}
+          trips={trips}
           onClose={() => setEditing(null)}
           onSave={(updated) => {
             setItems((xs) => xs.map((x) => (x.id === updated.id ? updated : x)));
@@ -956,6 +985,7 @@ function TransactionBadges({ row }: { row: Row }) {
       {row.pending && <span className="badge ml-2">pending</span>}
       {xfer && <span className="badge ml-2">transfer</span>}
       {row.isRecurring && <span className="badge ml-2">recurring</span>}
+      {row.tripName && <span className="badge badge-primary ml-2">{row.tripName}</span>}
     </>
   );
 }
@@ -984,6 +1014,7 @@ function TransactionCard({
             {row.pending && <span className="badge">pending</span>}
             {xfer && <span className="badge">transfer</span>}
             {row.isRecurring && <span className="badge">recurring</span>}
+            {row.tripName && <span className="badge">{row.tripName}</span>}
           </div>
         </div>
         <div className="shrink-0 text-right">
@@ -1128,11 +1159,13 @@ function RuleModal({
 function EditModal({
   row,
   categories,
+  trips,
   onClose,
   onSave,
 }: {
   row: Row;
   categories: CategoryOption[];
+  trips: TripOption[];
   onClose: () => void;
   onSave: (r: Row) => void;
 }) {
@@ -1144,6 +1177,7 @@ function EditModal({
   const [notes, setNotes] = useState(row.userNotes ?? "");
   const [xfer, setXfer] = useState<boolean>(row.overrideIsTransfer ?? row.isTransfer);
   const [alwaysReview, setAlwaysReview] = useState(row.alwaysReview);
+  const [tripId, setTripId] = useState(row.tripId ?? "");
 
   const save = async () => {
     const patch = {
@@ -1152,6 +1186,7 @@ function EditModal({
       overrideMerchant: merch || null,
       overrideIsTransfer: xfer,
       userNotes: notes || null,
+      tripId: tripId || null,
     };
     const r = await fetch(`/api/transactions/${row.id}`, {
       method: "PATCH",
@@ -1172,6 +1207,7 @@ function EditModal({
     onSave({
       ...row,
       ...patch,
+      tripName: trips.find((x) => x.id === tripId)?.name ?? null,
       alwaysReview,
     } as Row);
   };
@@ -1215,6 +1251,20 @@ function EditModal({
           <label className="block">
             <span className="eyebrow">Merchant</span>
             <input value={merch} onChange={(e) => setMerch(e.target.value)} className="tf" />
+          </label>
+          <label className="block">
+            <span className="eyebrow">Trip</span>
+            <select value={tripId} onChange={(e) => setTripId(e.target.value)} className="tf">
+              <option value="">Not on a trip</option>
+              {trips.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name}
+                </option>
+              ))}
+            </select>
+            <span className="body-s mt-1 block text-on-surface-variant">
+              Any category can belong to a trip. Add trips on the <Link href="/dashboard/trips" className="underline">Trips</Link> page.
+            </span>
           </label>
           <label className="block">
             <span className="eyebrow">Notes</span>

@@ -16,6 +16,8 @@ export type TransactionFilters = {
   status?: "needs" | "ai" | "payee" | "manual" | null;
   startDate?: string | null;
   endDate?: string | null;
+  /** A trip id, or "none" for transactions without a trip. */
+  trip?: string | null;
 };
 
 /** Reads the filter set out of a URL's query string. */
@@ -30,6 +32,7 @@ export function parseTransactionFilters(params: URLSearchParams): TransactionFil
     status: (["needs", "ai", "payee", "manual"] as const).find((v) => v === get("status")) ?? null,
     startDate: get("startDate") ?? get("from"),
     endDate: get("endDate") ?? get("to"),
+    trip: get("trip"),
   };
 }
 
@@ -43,6 +46,7 @@ export function transactionFiltersToQuery(filters: TransactionFilters): URLSearc
   if (filters.status) params.set("status", filters.status);
   if (filters.startDate) params.set("startDate", filters.startDate);
   if (filters.endDate) params.set("endDate", filters.endDate);
+  if (filters.trip) params.set("trip", filters.trip);
   return params;
 }
 
@@ -69,6 +73,8 @@ export async function transactionWhere(
   const conditions: SQL[] = [inArray(transactions.userId, ids)];
 
   if (filters.accountId) conditions.push(eq(transactions.accountId, filters.accountId));
+  if (filters.trip === "none") conditions.push(sql`${transactions.tripId} is null`);
+  else if (filters.trip && /^[0-9a-f-]{36}$/i.test(filters.trip)) conditions.push(eq(transactions.tripId, filters.trip));
 
   const start = validDate(filters.startDate);
   if (start) conditions.push(gte(transactions.date, start));
